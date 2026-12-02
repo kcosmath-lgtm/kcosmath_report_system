@@ -24,8 +24,17 @@ export async function saveProgress(book: import('../types/progress').ProgressBoo
 export async function updateStudent(id: string, name: string, grade: string, version: number) { const value = await (await storage()).updateStudent(id, name, grade, version); rosterChanged(); return value; }
 export async function loadStudentDaily(month: string) { return (await storage()).loadStudentDaily(month); }
 export async function saveStudentDaily(items: import('../types/student-daily').StudentDailySave[]) { const value = await (await storage()).saveStudentDaily(items); recordsChanged(); return value; }
-export async function addClass(name: string) { return (await storage()).addClass(name); }
-export async function addStudent(classId: string, name: string, grade: string) { return (await storage()).addStudent(classId, name, grade); }
+export const STORAGE_TAB_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+export function isSameTabBroadcast(data: unknown): boolean {
+  return typeof data === "object" && data !== null && (data as { source?: unknown }).source === STORAGE_TAB_ID;
+}
+
+export async function addClass(name: string) { const value = await (await storage()).addClass(name); rosterChanged(); return value; }
+export async function addStudent(classId: string, name: string, grade: string) { const value = await (await storage()).addStudent(classId, name, grade); rosterChanged(); return value; }
 export async function archiveStudent(id: string, version: number) { const value = await (await storage()).archiveStudent(id, version); rosterChanged(); return value; }
 export async function deleteStudent(id: string) { const value = await (await storage()).deleteStudent(id); rosterChanged(); return value; }
 export async function deleteClass(id: string) { const value = await (await storage()).deleteClass(id); rosterChanged(); return value; }
@@ -44,7 +53,7 @@ function rosterChanged() {
   if (typeof window === "undefined") return;
   if (typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("cosmath-roster-changed"));
   if (typeof BroadcastChannel !== "undefined") {
-    try { const channel = new BroadcastChannel("cosmath-roster"); channel.postMessage("changed"); channel.close(); } catch { /* ignore */ }
+    try { const channel = new BroadcastChannel("cosmath-roster"); channel.postMessage({ type: "changed", source: STORAGE_TAB_ID }); channel.close(); } catch { /* ignore */ }
   }
 }
 
@@ -52,6 +61,6 @@ function recordsChanged() {
   if (typeof window === "undefined") return;
   if (typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("cosmath-records-changed"));
   if (typeof BroadcastChannel !== "undefined") {
-    try { const channel = new BroadcastChannel("cosmath-records"); channel.postMessage("changed"); channel.close(); } catch { /* ignore */ }
+    try { const channel = new BroadcastChannel("cosmath-records"); channel.postMessage({ type: "changed", source: STORAGE_TAB_ID }); channel.close(); } catch { /* ignore */ }
   }
 }

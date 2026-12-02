@@ -39,13 +39,20 @@ export default function StudentSidebar({ isOpen, onClose, onBatchSelect, disable
     } catch (e) { setError(e instanceof Error ? e.message : "학생 목록을 불러오지 못했습니다."); }
     finally { if (sequence === refreshSequence.current) setLoading(false); }
   }, []);
-  useRosterRefresh(refresh, disabled);
+  useRosterRefresh(refresh, disabled, false);
 
+  const lastEmittedSelectionKey = useRef<string | null>(null);
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
-    selectionCallback.current(groups.flatMap(group => group.students
+    const nextSelection = groups.flatMap(group => group.students
       .filter(student => selectedIds.includes(student.id))
-      .map(student => ({ id: student.id, name: student.name, grade: student.grade, group: group.group, classId: group.id }))));
+      .map(student => ({ id: student.id, name: student.name, grade: student.grade, group: group.group, classId: group.id })));
+    const nextKey = nextSelection
+      .map(student => `${student.id}\u0000${student.name}\u0000${student.grade}\u0000${student.group}\u0000${student.classId}`)
+      .join("\u0001");
+    if (lastEmittedSelectionKey.current === nextKey) return;
+    lastEmittedSelectionKey.current = nextKey;
+    selectionCallback.current(nextSelection);
   }, [selectedIds, groups]);
 
   function toggleStudent(id: string) {

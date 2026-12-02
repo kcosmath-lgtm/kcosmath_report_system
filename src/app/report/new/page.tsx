@@ -36,7 +36,7 @@ import {
 import StudentSidebar from '../../../components/layout/Sidebar';
 import LandingMenu from '../../../components/LandingMenu';
 import {useAuth} from '../../../components/AuthProvider';
-import {loadStudentDaily,loadWrongAnswerRange,loadProgress,saveWrongAnswer,saveProgress,saveProgressBatch} from '../../../lib/report-storage';
+import {isSameTabBroadcast,loadStudentDaily,loadWrongAnswerRange,loadProgress,saveWrongAnswer,saveProgress,saveProgressBatch} from '../../../lib/report-storage';
 import {sendAiCopilotMessage} from '../../../lib/ai-copilot';
 import {reportMonths} from '../../../lib/wrong-answer-report';
 import type {ReportStudent} from '../../../types/report';
@@ -83,6 +83,20 @@ const HEIGHT_OPTIONS: { value: BlockHeight; label: string }[] = [
 ];
 
 const safeName=(value:string)=>value.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').replace(/[. ]+$/g,'').slice(0,70)||'학생';
+
+function isSameStudentList(a: ReportStudent[], b: ReportStudent[]): boolean {
+ if (a.length !== b.length) return false;
+ return a.every((student, index) => {
+  const other = b[index];
+  return (
+   student.id === other.id &&
+   student.name === other.name &&
+   student.grade === other.grade &&
+   student.group === other.group &&
+   student.classId === other.classId
+  );
+ });
+}
 
 async function resizeLogoToDataUrl(file: File): Promise<{ dataUrl: string; dominantHex: string }> {
  const bitmapUrl = URL.createObjectURL(file);
@@ -430,7 +444,7 @@ export default function NewReportPage(){
  const effectiveScale = zoomMode === 'fit' ? fitScale : zoomMode;
 
  const select=useCallback((next:ReportStudent[])=>{
-  setStudents(next);
+  setStudents(prev => (isSameStudentList(prev, next) ? prev : next));
   setActive(current=>next.some(s=>s.id===current)?current:next[0]?.id??'');
   setBulkFeedbackTargets(prev => {
    const validPrev = prev.filter(id => next.some(s => s.id === id));
@@ -487,6 +501,7 @@ export default function NewReportPage(){
     if (feedbackSaveTimers.current[timerKey]) clearTimeout(feedbackSaveTimers.current[timerKey]);
     const recToSave = targetRecord;
     feedbackSaveTimers.current[timerKey] = setTimeout(async () => {
+     delete feedbackSaveTimers.current[timerKey];
      selfSavingCount.current += 1;
      try {
       const saved = await saveWrongAnswer(recToSave);
@@ -548,6 +563,7 @@ export default function NewReportPage(){
     if (feedbackSaveTimers.current[timerKey]) clearTimeout(feedbackSaveTimers.current[timerKey]);
     const recToSave = targetRecord;
     feedbackSaveTimers.current[timerKey] = setTimeout(async () => {
+     delete feedbackSaveTimers.current[timerKey];
      selfSavingCount.current += 1;
      try {
       const saved = await saveWrongAnswer(recToSave);
@@ -883,6 +899,7 @@ export default function NewReportPage(){
    setDirtyRecordCount(dirtyWrongRef.current.size + dirtyProgressRef.current.size);
    if (progressSaveTimers.current[timerKey]) clearTimeout(progressSaveTimers.current[timerKey]);
    progressSaveTimers.current[timerKey] = setTimeout(async () => {
+    delete progressSaveTimers.current[timerKey];
     const latestReport = latestReportsRef.current.find(item => item.id === studentId);
     const currentBook = latestReport?.books.find(b => b.id === resolvedBook.id) ?? resolvedBook;
     const currentEntry =
@@ -1068,28 +1085,86 @@ export default function NewReportPage(){
  }, [reports, students, end, handleEditFeedback]);
 
  useEffect(() => {
-  const onRecordsChanged = () => {
+  const handleExternalRecordsChanged = () => {
    if (selfSavingCount.current > 0) return;
+   const hasPendingEdits =
+    dirtyWrongRef.current.size > 0 ||
+    dirtyProgressRef.current.size > 0 ||
+    Object.keys(feedbackSaveTimers.current).length > 0 ||
+    Object.keys(progressSaveTimers.current).length > 0;
+   if (hasPendingEdits) {
+    setMessage('다른 탭에서 수업 기록이 변경되었습니다. 작성 중인 내용이 있어 자동 새로고침을 보류했습니다. 저장 후 새로고침해 주세요.');
+    return;
+   }
    setRevision(v => v + 1);
   };
-  window.addEventListener('cosmath-records-changed', onRecordsChanged);
+  const onChannelMessage = (event: MessageEvent) => {
+   if (isSameTabBroadcast(event.data)) return;
+   handleExternalRecordsChanged();
+  };
+  window.addEventListener('cosmath-records-changed', handleExternalRecordsChanged);
   const ch = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('cosmath-records') : null;
-  if (ch) ch.onmessage = onRecordsChanged;
+  if (ch) ch.onmessage = onChannelMessage;
   return () => {
-   window.removeEventListener('cosmath-records-changed', onRecordsChanged);
+   window.removeEventListener('cosmath-records-changed', handleExternalRecordsChanged);
    ch?.close();
   };
  }, []);
 
+ const loadedContextRef = useRef({ start: '', end: '', revision: -1, feedbackStorageKey: '' });
+
  useEffect(()=>{
   let cancelled=false;
   const months=reportMonths(start,end);
-  if(!students.length||!months.length||months.length>12||start>end)return;
+  if(!students.length){
+   setReports([]);
+   setLoading(false);
+   return;
+  }
+  if(!months.length||months.length>12||start>end)return;
+
+  const loadedContext = loadedContextRef.current;
+  const isSameContext =
+   loadedContext.start === start &&
+   loadedContext.end === end &&
+   loadedContext.revision === revision &&
+   loadedContext.feedbackStorageKey === feedbackStorageKey;
+
+  const existingById = new Map<string, Preview>();
+  if (isSameContext) {
+   for (const rep of latestReportsRef.current) {
+    if (rep.start === start && rep.end === end) {
+     existingById.set(rep.id, rep);
+    }
+   }
+  }
+
+  const targetStudents = isSameContext
+   ? students.filter(student => !existingById.has(student.id))
+   : students;
+
+  if (isSameContext) {
+   const retained = students
+    .map(student => {
+     const existing = existingById.get(student.id);
+     return existing
+      ? { ...existing, name: student.name, grade: student.grade, group: student.group }
+      : null;
+    })
+    .filter((item): item is Preview => Boolean(item));
+   setReports(retained);
+   if (targetStudents.length === 0) {
+    setLoading(false);
+    return;
+   }
+  }
+
   const historyStart=dayjs(end).subtract(2,'month').startOf('month').format('YYYY-MM-DD');
   const rangeStart=historyStart<start?historyStart:start;
   const dailyMonths=reportMonths(rangeStart,end);
   async function load(){
-   setLoading(true);setReports([]);setMessage('');
+   setLoading(true);
+   if (!isSameContext) setMessage('');
    try{
     let savedFeedbackMap: Record<string, string> = {};
     try {
@@ -1098,10 +1173,13 @@ export default function NewReportPage(){
     } catch {
      // ignore
     }
-    const [daily,wrong]=await Promise.all([Promise.all((dailyMonths.length?dailyMonths:months).map(loadStudentDaily)),loadWrongAnswerRange(rangeStart,end,students.map(s=>s.id))]);
+    const [daily,wrong]=await Promise.all([
+     Promise.all((dailyMonths.length?dailyMonths:months).map(loadStudentDaily)),
+     loadWrongAnswerRange(rangeStart,end,targetStudents.map(s=>s.id)),
+    ]);
     const output:Preview[]=[];
-    for(let offset=0;offset<students.length;offset+=4){
-     const batch=await Promise.all(students.slice(offset,offset+4).map(async student=>{
+    for(let offset=0;offset<targetStudents.length;offset+=4){
+     const batch=await Promise.all(targetStudents.slice(offset,offset+4).map(async student=>{
       const progress=await loadProgress(student.id);
       const studentWrong=wrong
        .filter(r=>r.student_id===student.id&&r.record_date<=end)
@@ -1148,7 +1226,25 @@ export default function NewReportPage(){
      }));
      if(cancelled)return;output.push(...batch);
     }
-    if(!cancelled)setReports(output);
+    if(!cancelled){
+     loadedContextRef.current = { start, end, revision, feedbackStorageKey };
+     if (isSameContext) {
+      setReports(prev => {
+       const merged = new Map(prev.filter(r => r.start === start && r.end === end).map(r => [r.id, r]));
+       for (const item of output) merged.set(item.id, item);
+       return students
+        .map(student => {
+         const found = merged.get(student.id);
+         return found
+          ? { ...found, name: student.name, grade: student.grade, group: student.group }
+          : null;
+        })
+        .filter((item): item is Preview => Boolean(item));
+      });
+     } else {
+      setReports(output);
+     }
+    }
    }catch{if(!cancelled)setMessage('기록을 불러오지 못했습니다. 기록 새로고침으로 다시 시도해 주세요.');}
    finally{if(!cancelled)setLoading(false);}
   }
@@ -1515,8 +1611,22 @@ export default function NewReportPage(){
      </div>
      <label>기준일<input type="date" value={end} disabled={exporting} onChange={e=>updateEndDate(e.target.value)}/></label>
      {start!==end&&<span className={styles.rangeBadge}>{start} ~ {end}</span>}
-     <button disabled={loading||exporting||!students.length} onClick={()=>setRevision(v=>v+1)} title="기록 새로고침" style={{padding:'8px 10px'}}>
-      <RefreshCw size={14}/> 새로고침
+     <button
+      disabled={loading||exporting||!students.length}
+      onClick={()=>{
+       for (const t of Object.values(feedbackSaveTimers.current)) clearTimeout(t);
+       feedbackSaveTimers.current = {};
+       for (const t of Object.values(progressSaveTimers.current)) clearTimeout(t);
+       progressSaveTimers.current = {};
+       dirtyWrongRef.current.clear();
+       dirtyProgressRef.current.clear();
+       setDirtyRecordCount(0);
+       setRevision(v=>v+1);
+      }}
+      title="기록 새로고침"
+      style={{padding:'8px 10px'}}
+     >
+      <RefreshCw size={14} className={loading ? 'animate-spin' : ''}/> {loading ? '불러오는 중…' : '새로고침'}
      </button>
     </div>
 
@@ -2378,7 +2488,7 @@ export default function NewReportPage(){
       <h2>학생의 성장 기록을 만나볼까요?</h2>
       <p>왼쪽 목록에서 학생이나 반을 선택하면<br/>저장된 기록으로 보고서가 자동 생성됩니다.</p>
      </div>
-    ):loading?(
+    ):loading&&!activeReport?(
      <p role="status" className={styles.welcome}>선택한 {students.length}명의 보고서를 불러오는 중…</p>
     ):(
      current.map(report=>(

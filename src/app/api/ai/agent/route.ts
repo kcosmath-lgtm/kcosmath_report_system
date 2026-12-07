@@ -9,8 +9,7 @@ import {
   inferMathGeoSpecFromProblem,
   type MathGeoSpec,
 } from "../../../../lib/math-geometry-engine";
-import type { MockExamProblemStore, MockExamProblemToken } from "../../../../types/mock-exam";
-import mockProblemStoreData from "../../../../data/mock-exam-problems.json";
+import type { LibrarySourceOrigin } from "../../../../types/exam-analysis";
 
 export const maxDuration = 60;
 
@@ -168,14 +167,13 @@ function parsePromptProblemIntent(prompt: string, contextData?: Record<string, u
   };
 }
 
-let cachedProblemStore: MockExamProblemToken[] | null = null;
-
-function loadAllProblemTokens(): MockExamProblemToken[] {
-  if (cachedProblemStore && cachedProblemStore.length > 0) return cachedProblemStore;
-  const imported = (mockProblemStoreData as unknown as MockExamProblemStore)?.problems;
-  if (Array.isArray(imported) && imported.length > 0) {
-    cachedProblemStore = imported;
-    return imported;
+function loadAllProblemTokens(contextData?: Record<string, unknown>): LibrarySourceOrigin[] {
+  const custom = contextData?.libraryProblems;
+  if (Array.isArray(custom) && custom.length > 0) {
+    return custom.filter(
+      (item): item is LibrarySourceOrigin =>
+        Boolean(item && typeof item === "object" && typeof (item as LibrarySourceOrigin).question === "string")
+    );
   }
   return [];
 }
@@ -184,8 +182,8 @@ function findMatchingSeedTokens(
   prompt: string,
   contextData?: Record<string, unknown>,
   maxSeeds = 8
-): MockExamProblemToken[] {
-  const all = loadAllProblemTokens();
+): LibrarySourceOrigin[] {
+  const all = loadAllProblemTokens(contextData);
   if (!all.length) return [];
 
   const intent = parsePromptProblemIntent(prompt, contextData);
@@ -274,7 +272,7 @@ function findMatchingSeedTokens(
   });
 
   // Deduplicate by problem topic/archetype first so we don't pick 5 sequences problems in a row
-  const diverse: MockExamProblemToken[] = [];
+  const diverse: LibrarySourceOrigin[] = [];
   const usedNumbers = new Set<number>();
   for (const item of sorted) {
     const num = Number(item.number);
@@ -295,7 +293,7 @@ function findMatchingSeedTokens(
 }
 
 const DIVERSE_HIGH_SCHOOL_FALLBACKS: Array<
-  (k: number, seed: MockExamProblemToken, promptGeo?: MathGeoSpec | null) => {
+  (k: number, seed: LibrarySourceOrigin, promptGeo?: MathGeoSpec | null) => {
     title: string;
     grade: number;
     subject: string;
@@ -305,7 +303,7 @@ const DIVERSE_HIGH_SCHOOL_FALLBACKS: Array<
     difficulty: "하" | "중" | "상" | "킬러";
     sourceLabel: string;
     sourceTokenId: string;
-    sourceOrigin: MockExamProblemToken;
+    sourceOrigin: LibrarySourceOrigin;
     question: string;
     boxContent: string;
     choices: string[];
@@ -423,7 +421,7 @@ const DIVERSE_HIGH_SCHOOL_FALLBACKS: Array<
  * 계수·구간·함수를 새롭게 변형하고 원본 기출 토큰(sourceOrigin)을 1:1로 매칭해 반환합니다.
  */
 function buildTwinProblemFromSeedToken(
-  seed: MockExamProblemToken,
+  seed: LibrarySourceOrigin,
   variantIndex = 1,
   customPrompt = ""
 ): {
@@ -436,7 +434,7 @@ function buildTwinProblemFromSeedToken(
   difficulty: "하" | "중" | "상" | "킬러";
   sourceLabel: string;
   sourceTokenId: string;
-  sourceOrigin: MockExamProblemToken;
+  sourceOrigin: LibrarySourceOrigin;
   question: string;
   boxContent: string;
   choices: string[];
@@ -2395,8 +2393,8 @@ ${
       return NextResponse.json({ ...fallback, modelUsed, webSearchSources, quota: quotaSnapshot });
     }
 
-    // Attach 1:1 sourceOrigin token metadata to any generated problems
-    const allTokens = loadAllProblemTokens();
+    // Attach 1:1 sourceOrigin metadata from user's custom library problems if provided
+    const allTokens = loadAllProblemTokens(body.contextData as Record<string, unknown> | undefined);
     const rawActions = Array.isArray(parsed.actions) ? (parsed.actions as AiCopilotAction[]) : [];
 
     // Ensure report_feedback mode ALWAYS returns complete, matched feedbacks for every requested student

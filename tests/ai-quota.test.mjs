@@ -114,19 +114,3 @@ test("AlgeoMath / GeoGebra math geometry engine renders functions, shaded integr
   assert.ok(!killerSvg.includes("NaN"));
 });
 
-test("1:1 mock exam problem + explanation token database contains matched problems and #30 killer problems", () => {
-  const raw = readFileSync(new URL("../src/data/mock-exam-problems.json", import.meta.url), "utf8");
-  const store = JSON.parse(raw);
-  assert.ok(Array.isArray(store.problems));
-  assert.ok(store.problems.length >= 250, `Expected >=250 tokens, got ${store.problems.length}`);
-
-  const killer30 = store.problems.filter(p => p.number === "30" && p.difficulty === "킬러");
-  assert.ok(killer30.length >= 5, `Expected >=5 #30 killer tokens, got ${killer30.length}`);
-  for (const token of killer30) {
-    assert.ok(token.question && token.question.length > 20);
-    assert.ok(token.answer && token.answer.length >= 1);
-    assert.ok(token.solution && token.solution.length > 10);
-    assert.equal(token.points, "4점");
-  }
-});
-

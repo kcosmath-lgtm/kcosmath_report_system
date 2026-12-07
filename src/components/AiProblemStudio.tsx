@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowUp,
+  BarChart3,
   BookOpen,
   Check,
   ChevronDown,
@@ -64,13 +65,23 @@ import {
   renderMathGeoSvg,
   type MathGeoSpec,
 } from "../lib/math-geometry-engine";
-import catalogData from "../data/mock-exams.json";
-import mockProblemStoreData from "../data/mock-exam-problems.json";
-import type { MockExamCatalog, MockExamProblemStore, MockExamProblemToken } from "../types/mock-exam";
+import StudioLibraryPanel from "./StudioLibraryPanel";
+import StudioExamAnalysisPanel from "./StudioExamAnalysisPanel";
+import {
+  loadLibraryDocuments,
+  loadSavedExamAnalyses,
+  toLibrarySourceOrigin,
+} from "../lib/studio-library";
+import type {
+  AnalyzedExamProblem,
+  ExamAnalysisReportData,
+  LibraryDocument,
+  LibraryProblem,
+} from "../types/exam-analysis";
 import styles from "./AiProblemStudio.module.css";
 
-type StudioMode = "default" | "generate" | "typing" | "geometry";
-type CanvasPanel = "none" | "exam" | "geometry" | "library";
+type StudioMode = "default" | "generate" | "typing" | "analyze" | "geometry";
+type CanvasPanel = "none" | "exam" | "geometry" | "library" | "analysis";
 
 const STUDIO_MODES: Array<{
   id: StudioMode;
@@ -79,8 +90,9 @@ const STUDIO_MODES: Array<{
   icon: typeof Sparkles;
 }> = [
   { id: "default", label: "기본 모드", desc: "자유로운 AI 대화 및 수학 질문·업무 보조", icon: MessageSquare },
-  { id: "generate", label: "문제 제작", desc: "모의고사·EBS 변형 및 신규 문항 출제", icon: Sparkles },
+  { id: "generate", label: "문제 제작", desc: "내 라이브러리 기반 쌍둥이 변형 및 신규 문항 출제", icon: Sparkles },
   { id: "typing", label: "타이핑", desc: "시험지 PDF·이미지 수식/문항 추출", icon: ScanText },
+  { id: "analyze", label: "시험지 분석", desc: "OCR 시험지 + 라이브러리 대조 인포그래픽 리포트", icon: BarChart3 },
   { id: "geometry", label: "도형 작도", desc: "알지오매스·지오지브라형 함수·기하 작도", icon: Compass },
 ];
 
@@ -104,19 +116,26 @@ interface StudioChatThread {
   messages: StudioChatMessage[];
 }
 
-export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: boolean }) {
+export default function AiProblemStudio({
+  fullScreen = false,
+  initialCanvasPanel = "none",
+}: {
+  fullScreen?: boolean;
+  initialCanvasPanel?: CanvasPanel;
+}) {
   const { user, workspace } = useAuth();
   const router = useRouter();
-  const catalog = catalogData as MockExamCatalog;
-  const mockProblemStore = mockProblemStoreData as unknown as MockExamProblemStore;
-  const allProblemTokens = mockProblemStore.problems || [];
 
   // Sidebar & Canvas state
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearch, setShowSearch] = useState(false);
-  const [canvasPanel, setCanvasPanel] = useState<CanvasPanel>("none");
-  const [libraryTab, setLibraryTab] = useState<"tokens" | "vault" | "mock">("tokens");
+  const [canvasPanel, setCanvasPanel] = useState<CanvasPanel>(initialCanvasPanel);
+
+  // Custom Reference Library (starts empty) & Exam Analysis state
+  const [libraryDocs, setLibraryDocs] = useState<LibraryDocument[]>([]);
+  const [savedAnalyses, setSavedAnalyses] = useState<ExamAnalysisReportData[]>([]);
+  const [activeAnalysisReport, setActiveAnalysisReport] = useState<ExamAnalysisReportData | null>(null);
 
   // Chat threads & messages
   const [threads, setThreads] = useState<StudioChatThread[]>([]);
@@ -143,7 +162,6 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
   const [examStyleChatInput, setExamStyleChatInput] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [originCompareId, setOriginCompareId] = useState<string | null>(null);
-  const [expandedTokenId, setExpandedTokenId] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState("");
 
   // OCR Attachments
@@ -179,15 +197,16 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
     },
   ]);
 
-  // Mock Exam Archive & Token Library filter state
-  const [mockGrade, setMockGrade] = useState<1 | 2 | 3>(3);
-  const [mockSearch, setMockSearch] = useState("");
-
   const threadsKey = `cosmath:ai-studio:threads:${workspace?.id || "local"}`;
   const examDraftKey = `cosmath:typing:${workspace?.id}:${user?.id}`;
 
   useEffect(() => {
     void loadGeneratedProblems().then(setSavedProblems);
+    void loadLibraryDocuments().then(setLibraryDocs);
+    void loadSavedExamAnalyses().then(list => {
+      setSavedAnalyses(list);
+      setActiveAnalysisReport(curr => curr ?? list[0] ?? null);
+    });
     void fetchAiQuotaStatus().then(setQuota);
     const loadedStyle = loadAiExamStyle();
     setExamStyle(loadedStyle);
@@ -635,6 +654,17 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
   async function handleSend(customPrompt?: string, forcedMode?: StudioMode, sourceTokenId?: string) {
     const text = (customPrompt ?? prompt).trim();
 
+    // If user is in exam analysis mode or asks to analyze an exam paper, open the analysis workspace
+    if (
+      forcedMode === "analyze" ||
+      mode === "analyze" ||
+      (/시험지\s*분석|기출\s*분석|연계율\s*분석|출제\s*경향\s*분석/.test(text) && !sourceTokenId)
+    ) {
+      setCanvasPanel("analysis");
+      if (!customPrompt) setPrompt("");
+      return;
+    }
+
     // If exam paper PDF/images are attached and the user isn't asking to generate a variant from the single image, automatically run OCR typing extraction
     if (sources.length > 0 && !customPrompt && (!text || /타이핑|추출|스캔|인식|변환/.test(text) || sources.length > 1)) {
       setPrompt("");
@@ -695,6 +725,9 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
           difficulty,
           currentGeoSpec: geoSpec,
           currentExamStyle: { ...examStyle, title: examTitle },
+          ...(allLibrarySourceOrigins.length > 0
+            ? { libraryProblems: allLibrarySourceOrigins.slice(0, 80) }
+            : {}),
           ...(sourceTokenId ? { sourceTokenId } : {}),
         },
         ...(firstSource
@@ -822,27 +855,51 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
     setCanvasPanel("exam");
   }
 
-  function addTokenToExam(token: MockExamProblemToken) {
+  function addLibraryProblemToExam(prob: LibraryProblem, doc: LibraryDocument) {
+    const origin = toLibrarySourceOrigin(prob, doc);
     const converted: GeneratedMathProblem = {
-      id: `token-${token.id}`,
-      title: `${token.examTitle} ${token.number}번`,
-      grade: token.grade,
-      subject: token.subject,
-      unit: token.intent || token.subject,
-      difficulty: token.difficulty,
-      points: token.points,
-      question: token.question,
-      boxContent: token.boxContent || "",
-      choices: token.choices || [],
-      answer: token.answer,
-      solution: token.solution,
-      sourceLabel: `${token.year}.${String(token.month).padStart(2, "0")} 고${token.grade} ${token.number}번 원본`,
-      sourceTokenId: token.id,
-      sourceOrigin: token,
-      intent: token.intent,
+      id: `lib-${prob.id}`,
+      title: `${doc.title} ${prob.number}번`,
+      grade: origin.grade,
+      subject: prob.subject,
+      unit: prob.unit,
+      difficulty: origin.difficulty,
+      points: origin.points,
+      question: prob.question,
+      boxContent: prob.boxContent || "",
+      choices: prob.choices || [],
+      answer: prob.answer || "",
+      solution: prob.solution || "",
+      figure: prob.figure,
+      sourceLabel: `${doc.title} ${prob.number}번`,
+      sourceTokenId: prob.id,
+      sourceOrigin: origin,
+      intent: prob.conceptSummary,
       createdAt: new Date().toISOString(),
     };
     addProblemToExam(converted);
+  }
+
+  function spawnVariantFromLibraryProblem(prob: LibraryProblem, doc: LibraryDocument) {
+    const origin = toLibrarySourceOrigin(prob, doc);
+    setGrade((origin.grade as 1 | 2 | 3) || 1);
+    setSubject(prob.subject);
+    setDifficulty(origin.difficulty);
+    void handleSend(
+      `내 라이브러리 [${doc.title} ${prob.number}번] (${prob.unit}, 핵심: ${prob.conceptSummary}) 문항을 참조하여 동일한 풀이 구조와 난이도의 1:1 쌍둥이 변형 문제를 출제해줘: ${prob.question}`,
+      "generate",
+      prob.id
+    );
+  }
+
+  function spawnVariantFromAnalyzedProblem(prob: AnalyzedExamProblem) {
+    const diffLabel: "하" | "중" | "상" | "킬러" =
+      prob.difficulty >= 5 ? "킬러" : prob.difficulty === 4 ? "상" : prob.difficulty === 3 ? "중" : "하";
+    setDifficulty(diffLabel);
+    void handleSend(
+      `분석된 학교 시험지 ${prob.number}번 (${prob.unit}, 난이도 ${prob.difficulty}/5, 핵심 개념: ${prob.coreConcept})과 동일한 출제 의도와 난이도의 쌍둥이 변형 문제와 해설을 출제해줘: ${prob.question}`,
+      "generate"
+    );
   }
 
   function removeProblemFromExam(id: string) {
@@ -952,40 +1009,16 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
     [threads, searchQuery]
   );
 
-  const filteredMocks = useMemo(
-    () =>
-      catalog.exams
-        .filter(exam => exam.grade === mockGrade)
-        .filter(exam =>
-          !mockSearch.trim()
-            ? true
-            : `${exam.title} ${exam.subject} ${exam.year}`.toLowerCase().includes(mockSearch.trim().toLowerCase())
-        )
-        .slice(0, 25),
-    [catalog.exams, mockGrade, mockSearch]
+  const allLibrarySourceOrigins = useMemo(
+    () => libraryDocs.flatMap(doc => doc.problems.map(prob => toLibrarySourceOrigin(prob, doc))),
+    [libraryDocs]
   );
 
-  const filteredTokens = useMemo(
-    () =>
-      allProblemTokens
-        .filter(t => t.grade === mockGrade)
-        .filter(t => {
-          if (!mockSearch.trim()) return true;
-          const q = mockSearch.trim().toLowerCase();
-          return (
-            `${t.number}번`.includes(q) ||
-            `${t.examTitle} ${t.subject} ${t.intent || ""} ${t.question} ${t.solution}`
-              .toLowerCase()
-              .includes(q)
-          );
-        })
-        .slice(0, 40),
-    [allProblemTokens, mockGrade, mockSearch]
-  );
+  const totalLibraryProblems = allLibrarySourceOrigins.length;
 
   const problemTokenById = useMemo(
-    () => new Map(allProblemTokens.map(t => [t.id, t])),
-    [allProblemTokens]
+    () => new Map(allLibrarySourceOrigins.map(t => [t.id, t])),
+    [allLibrarySourceOrigins]
   );
 
   const renderedGeoSvg = useMemo(() => renderMathGeoSvg(geoSpec), [geoSpec]);
@@ -1713,14 +1746,19 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
             </button>
             <button
               type="button"
+              className={`${styles.navItem} ${canvasPanel === "analysis" ? styles.navItemActive : ""}`}
+              onClick={() => setCanvasPanel(c => (c === "analysis" ? "none" : "analysis"))}
+            >
+              <BarChart3 size={17} />
+              <span>시험지 분석 ({savedAnalyses.length})</span>
+            </button>
+            <button
+              type="button"
               className={`${styles.navItem} ${canvasPanel === "library" ? styles.navItemActive : ""}`}
-              onClick={() => {
-                setLibraryTab("tokens");
-                setCanvasPanel(c => (c === "library" ? "none" : "library"));
-              }}
+              onClick={() => setCanvasPanel(c => (c === "library" ? "none" : "library"))}
             >
               <BookOpen size={17} />
-              <span>라이브러리 ({allProblemTokens.length + savedProblems.length})</span>
+              <span>라이브러리 ({libraryDocs.length}권 · {totalLibraryProblems})</span>
             </button>
             <button
               type="button"
@@ -1815,13 +1853,17 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
             </span>
             <button
               type="button"
-              className={`${styles.headerCanvasBtn} ${canvasPanel === "library" ? styles.headerCanvasBtnActive : ""}`}
-              onClick={() => {
-                setLibraryTab("tokens");
-                setCanvasPanel(c => (c === "library" ? "none" : "library"));
-              }}
+              className={`${styles.headerCanvasBtn} ${canvasPanel === "analysis" ? styles.headerCanvasBtnActive : ""}`}
+              onClick={() => setCanvasPanel(c => (c === "analysis" ? "none" : "analysis"))}
             >
-              <BookOpen size={14} /> 라이브러리 ({allProblemTokens.length + savedProblems.length})
+              <BarChart3 size={14} /> 시험지 분석
+            </button>
+            <button
+              type="button"
+              className={`${styles.headerCanvasBtn} ${canvasPanel === "library" ? styles.headerCanvasBtnActive : ""}`}
+              onClick={() => setCanvasPanel(c => (c === "library" ? "none" : "library"))}
+            >
+              <BookOpen size={14} /> 라이브러리 ({libraryDocs.length}권)
             </button>
             <button
               type="button"
@@ -2088,27 +2130,8 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
                                             </span>
                                           )}
                                         </div>
-                                        <div style={{ display: "flex", gap: 8, fontSize: 12 }}>
-                                          {origin.problemPdfUrl && (
-                                            <a
-                                              href={origin.problemPdfUrl}
-                                              target="_blank"
-                                              rel="noreferrer"
-                                              style={{ color: "#2563eb", fontWeight: 600 }}
-                                            >
-                                              원본 문제지 PDF ↗
-                                            </a>
-                                          )}
-                                          {origin.explanationPdfUrl && (
-                                            <a
-                                              href={origin.explanationPdfUrl}
-                                              target="_blank"
-                                              rel="noreferrer"
-                                              style={{ color: "#059669", fontWeight: 600 }}
-                                            >
-                                              원본 해설지 PDF ↗
-                                            </a>
-                                          )}
+                                        <div style={{ display: "flex", gap: 8, fontSize: 12, color: "#64748b" }}>
+                                          {origin.sourcePage ? <span>p.{origin.sourcePage}</span> : null}
                                         </div>
                                       </div>
 
@@ -2185,10 +2208,10 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
                                               marginBottom: 4,
                                             }}
                                           >
-                                            [원본 정답 및 1:1 매칭 해설] · 정답: <TypingMath text={origin.answer} />
+                                            [원본 정답 및 1:1 매칭 해설] · 정답: <TypingMath text={origin.answer || "미입력"} />
                                           </div>
                                           <div style={{ lineHeight: 1.65, fontSize: 12.5, color: "#1e293b" }}>
-                                            <TypingMath text={origin.solution} />
+                                            <TypingMath text={origin.solution || "해설이 등록되지 않은 라이브러리 문항입니다."} />
                                           </div>
                                         </div>
                                       </div>
@@ -2326,7 +2349,10 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
 
       {/* 3. Right Split Canvas Panel */}
       {canvasPanel !== "none" && (
-        <aside className={styles.canvasDrawer} aria-label="스튜디오 보조 캔버스">
+        <aside
+          className={`${styles.canvasDrawer} ${canvasPanel === "analysis" ? styles.canvasDrawerWide : ""}`}
+          aria-label="스튜디오 보조 캔버스"
+        >
           <div className={styles.canvasHeader}>
             <div className={styles.canvasTabs}>
               <button
@@ -2335,6 +2361,13 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
                 onClick={() => setCanvasPanel("exam")}
               >
                 <FileText size={14} /> 시험지 ({examProblems.length})
+              </button>
+              <button
+                type="button"
+                className={canvasPanel === "analysis" ? styles.canvasTabActive : ""}
+                onClick={() => setCanvasPanel("analysis")}
+              >
+                <BarChart3 size={14} /> 시험지 분석
               </button>
               <button
                 type="button"
@@ -2348,7 +2381,7 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
                 className={canvasPanel === "library" ? styles.canvasTabActive : ""}
                 onClick={() => setCanvasPanel("library")}
               >
-                <FolderOpen size={14} /> 라이브러리
+                <FolderOpen size={14} /> 라이브러리 ({libraryDocs.length})
               </button>
             </div>
             <button
@@ -2376,6 +2409,14 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
                   aria-label="시험지 제목"
                 />
                 <div className={styles.examExportRow}>
+                  <button
+                    type="button"
+                    className={styles.exportBtn}
+                    disabled={examProblems.length === 0}
+                    onClick={() => setCanvasPanel("analysis")}
+                  >
+                    <BarChart3 size={14} /> 이 시험지 분석
+                  </button>
                   <button
                     type="button"
                     className={styles.exportPrimaryBtn}
@@ -2736,277 +2777,32 @@ export default function AiProblemStudio({ fullScreen = false }: { fullScreen?: b
             </div>
           )}
 
+          {canvasPanel === "analysis" && (
+            <StudioExamAnalysisPanel
+              academyName={workspace?.name || "유니데스크 수학연구소"}
+              libraryDocs={libraryDocs}
+              savedAnalyses={savedAnalyses}
+              onSavedAnalysesChange={setSavedAnalyses}
+              activeReport={activeAnalysisReport}
+              onActiveReportChange={setActiveAnalysisReport}
+              examProblems={examProblems}
+              onOpenLibrary={() => setCanvasPanel("library")}
+              onSpawnVariantFromProblem={spawnVariantFromAnalyzedProblem}
+            />
+          )}
+
           {canvasPanel === "library" && (
-            <div className={styles.canvasBody}>
-              <div className={styles.librarySwitch}>
-                <button
-                  type="button"
-                  className={libraryTab === "tokens" ? styles.libSwitchActive : ""}
-                  onClick={() => setLibraryTab("tokens")}
-                >
-                  기출 문제·해설 토큰 ({allProblemTokens.length})
-                </button>
-                <button
-                  type="button"
-                  className={libraryTab === "vault" ? styles.libSwitchActive : ""}
-                  onClick={() => setLibraryTab("vault")}
-                >
-                  우리 학원 문항 ({savedProblems.length})
-                </button>
-                <button
-                  type="button"
-                  className={libraryTab === "mock" ? styles.libSwitchActive : ""}
-                  onClick={() => setLibraryTab("mock")}
-                >
-                  시험지 통째 ({catalog.exams.length})
-                </button>
-              </div>
-
-              {libraryTab === "tokens" ? (
-                <div className={styles.mockArchiveList}>
-                  <div className={styles.mockFilterRow}>
-                    {[1, 2, 3].map(g => (
-                      <button
-                        key={g}
-                        type="button"
-                        className={mockGrade === g ? styles.geoPresetChipActive : styles.geoPresetChip}
-                        onClick={() => setMockGrade(g as 1 | 2 | 3)}
-                      >
-                        고{g}
-                      </button>
-                    ))}
-                    <input
-                      type="search"
-                      value={mockSearch}
-                      onChange={e => setMockSearch(e.target.value)}
-                      placeholder="문항번호(예: 30번)·단원·수식·해설 검색..."
-                    />
-                  </div>
-                  <div className={styles.vaultList}>
-                    {filteredTokens.length === 0 ? (
-                      <p className={styles.examEmptyState}>조건에 맞는 기출 문제·해설 토큰이 없습니다.</p>
-                    ) : (
-                      filteredTokens.map(token => {
-                        const isExpanded = expandedTokenId === token.id;
-                        return (
-                          <div key={token.id} className={styles.vaultCard}>
-                            <div className={styles.vaultCardHeader}>
-                              <span>
-                                <strong>
-                                  {token.year}.{String(token.month).padStart(2, "0")} 고{token.grade} ·{" "}
-                                  {token.subject} {token.number}번
-                                </strong>{" "}
-                                [{token.points} · {token.difficulty}]
-                              </span>
-                              <div className={styles.vaultCardActions}>
-                                {token.problemPdfUrl && (
-                                  <a
-                                    href={token.problemPdfUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    style={{ fontSize: 11.5, color: "#2563eb" }}
-                                  >
-                                    문제PDF↗
-                                  </a>
-                                )}
-                                {token.explanationPdfUrl && (
-                                  <a
-                                    href={token.explanationPdfUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    style={{ fontSize: 11.5, color: "#059669" }}
-                                  >
-                                    해설PDF↗
-                                  </a>
-                                )}
-                              </div>
-                            </div>
-                            {token.intent && (
-                              <div style={{ fontSize: 11.5, color: "#475569", marginBottom: 4 }}>
-                                🎯 출제의도: {token.intent}
-                              </div>
-                            )}
-                            <div className={styles.vaultCardQuestion} style={{ fontSize: 13, lineHeight: 1.6 }}>
-                              <TypingMath text={token.question} />
-                            </div>
-                            {token.boxContent && (
-                              <div
-                                style={{
-                                  marginTop: 6,
-                                  padding: "6px 10px",
-                                  background: "#f8fafc",
-                                  border: "1px solid #cbd5e1",
-                                  borderRadius: 6,
-                                  fontSize: 12,
-                                }}
-                              >
-                                <TypingMath text={token.boxContent} />
-                              </div>
-                            )}
-                            {token.choices && token.choices.length > 0 && (
-                              <div
-                                style={{
-                                  display: "flex",
-                                  flexWrap: "wrap",
-                                  gap: 8,
-                                  marginTop: 6,
-                                  fontSize: 12,
-                                  color: "#334155",
-                                }}
-                              >
-                                {token.choices.map((c, idx) => (
-                                  <span key={idx}>
-                                    {choiceLabels[idx] || `(${idx + 1})`}{" "}
-                                    <TypingMath text={formatChoiceContent(c)} />
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-
-                            <div style={{ marginTop: 8 }}>
-                              <button
-                                type="button"
-                                className={styles.solutionToggle}
-                                onClick={() => setExpandedTokenId(curr => (curr === token.id ? null : token.id))}
-                              >
-                                {isExpanded
-                                  ? "원본 1:1 매칭 정답·해설 접기 ▲"
-                                  : `원본 1:1 매칭 정답(${token.answer}) 및 해설 보기 ▼`}
-                              </button>
-                              {isExpanded && (
-                                <div className={styles.solutionBox} style={{ marginTop: 6 }}>
-                                  <div>
-                                    <strong>정답:</strong> <TypingMath text={token.answer} />
-                                  </div>
-                                  <div style={{ marginTop: 4 }}>
-                                    <strong>원본 해설:</strong> <TypingMath text={token.solution} />
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-
-                            <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                              <button
-                                type="button"
-                                className={styles.mockSpawnBtn}
-                                style={{ flex: 1, marginTop: 0 }}
-                                onClick={() => {
-                                  setGrade((token.grade as 1 | 2 | 3) || 3);
-                                  setSubject(token.subject);
-                                  setDifficulty(token.difficulty);
-                                  void handleSend(
-                                    `${token.examTitle} ${token.number}번 (${token.difficulty}·${token.points}, 출제의도: ${token.intent || token.subject}) 원본 기출 토큰을 1:1로 참조하여 동일한 추론 구조와 난이도의 쌍둥이 변형 문제를 출제해줘`,
-                                    "generate",
-                                    token.id
-                                  );
-                                }}
-                              >
-                                ✦ 이 문제 1:1 쌍둥이 변형 출제
-                              </button>
-                              <button
-                                type="button"
-                                className={styles.exportBtn}
-                                onClick={() => addTokenToExam(token)}
-                              >
-                                + 원본 시험지 담기
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              ) : libraryTab === "vault" ? (
-                <div className={styles.vaultList}>
-                  {savedProblems.length === 0 ? (
-                    <p className={styles.examEmptyState}>아직 저장된 문항이 없습니다.</p>
-                  ) : (
-                    savedProblems.map(item => (
-                      <div key={item.id} className={styles.vaultCard}>
-                        <div className={styles.vaultCardHeader}>
-                          <span>
-                            {formatProblemBadge(item.grade, item.subject, item.unit)} · {item.difficulty}
-                          </span>
-                          <div className={styles.vaultCardActions}>
-                            <button type="button" onClick={() => addProblemToExam(item)}>
-                              + 시험지 담기
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteSavedProblem(item.id)}
-                              aria-label="삭제"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
-                        <div className={styles.vaultCardQuestion}>
-                          <TypingMath text={item.question} />
-                        </div>
-                        {item.figure && <img src={item.figure} alt="도형" className={styles.examProblemThumb} />}
-                      </div>
-                    ))
-                  )}
-                </div>
-              ) : (
-                <div className={styles.mockArchiveList}>
-                  <div className={styles.mockFilterRow}>
-                    {[1, 2, 3].map(g => (
-                      <button
-                        key={g}
-                        type="button"
-                        className={mockGrade === g ? styles.geoPresetChipActive : styles.geoPresetChip}
-                        onClick={() => setMockGrade(g as 1 | 2 | 3)}
-                      >
-                        고{g}
-                      </button>
-                    ))}
-                    <input
-                      type="search"
-                      value={mockSearch}
-                      onChange={e => setMockSearch(e.target.value)}
-                      placeholder="연도·과목·시험명 검색..."
-                    />
-                  </div>
-                  <div className={styles.vaultList}>
-                    {filteredMocks.map(exam => {
-                      const problemPdf = exam.resources.find(r => r.kind === "problem" && (r.url || r.localPath));
-                      const problemHref = problemPdf?.url || problemPdf?.localPath;
-                      return (
-                        <div key={exam.id} className={styles.vaultCard}>
-                          <div className={styles.vaultCardHeader}>
-                            <span>
-                              {exam.year}년 {exam.month}월 · 고{exam.grade} {exam.subject}
-                            </span>
-                            {problemHref && (
-                              <a href={problemHref} target="_blank" rel="noreferrer">
-                                원본 PDF ↗
-                              </a>
-                            )}
-                          </div>
-                          <strong className={styles.mockExamTitle}>{exam.title}</strong>
-                          <button
-                            type="button"
-                            className={styles.mockSpawnBtn}
-                            onClick={() => {
-                              setGrade(exam.grade as 1 | 2 | 3);
-                              setSubject(exam.subject);
-                              void handleSend(
-                                `${exam.year}년 ${exam.month}월 고${exam.grade} ${exam.subject} (${exam.title}) 기출 스타일의 핵심 4점 변형 문제를 출제해줘`,
-                                "generate"
-                              );
-                            }}
-                          >
-                            ✦ 이 모의고사 스타일로 AI 변형 문제 출제
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
+            <StudioLibraryPanel
+              libraryDocs={libraryDocs}
+              onLibraryDocsChange={setLibraryDocs}
+              savedProblems={savedProblems}
+              examProblems={examProblems}
+              onAddProblemToExam={addProblemToExam}
+              onAddLibraryProblemToExam={addLibraryProblemToExam}
+              onSpawnVariantFromLibraryProblem={spawnVariantFromLibraryProblem}
+              onDeleteSavedProblem={id => void handleDeleteSavedProblem(id)}
+              onGoToAnalysis={() => setCanvasPanel("analysis")}
+            />
           )}
         </aside>
       )}

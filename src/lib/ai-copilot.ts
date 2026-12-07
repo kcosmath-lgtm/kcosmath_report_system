@@ -28,7 +28,7 @@ import { fetchAiPersonaFromDb, loadAiPersonaConfig, resolveActivePersonaPrompt }
 import { renderMathGeoPngDataUrl, type MathGeoSpec } from "./math-geometry-engine";
 import { isTemplate, type Template, type Block, type Kind, type Period, type Theme } from "../app/report/new/templates";
 import { unitProgressPercent, syncUnitStatesFromPage, type ProgressBook } from "../types/progress";
-import type { MockExamProblemToken } from "../types/mock-exam";
+import type { LibrarySourceOrigin } from "../types/exam-analysis";
 
 export interface GeneratedMathProblem {
   id: string;
@@ -41,7 +41,7 @@ export interface GeneratedMathProblem {
   difficulty: "하" | "중" | "상" | "킬러";
   sourceLabel: string;
   sourceTokenId?: string;
-  sourceOrigin?: MockExamProblemToken;
+  sourceOrigin?: LibrarySourceOrigin;
   question: string;
   boxContent: string;
   choices: string[];
@@ -269,7 +269,7 @@ export type AiCopilotAction =
         difficulty?: "하" | "중" | "상" | "킬러";
         sourceLabel?: string;
         sourceTokenId?: string;
-        sourceOrigin?: MockExamProblemToken;
+        sourceOrigin?: LibrarySourceOrigin;
         question: string;
         boxContent?: string;
         choices?: string[];

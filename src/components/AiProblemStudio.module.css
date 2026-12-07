@@ -969,6 +969,11 @@
   flex-direction: column;
 }
 
+.canvasDrawerWide {
+  width: 840px;
+  max-width: 66vw;
+}
+
 .canvasHeader {
   min-height: 56px;
   padding: 6px 12px;

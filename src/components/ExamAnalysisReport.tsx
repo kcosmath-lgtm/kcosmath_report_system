@@ -2,8 +2,9 @@
 /* eslint-disable @next/next/no-img-element */
 
 import { useMemo, useRef, useState } from "react";
-import { toPng } from "html-to-image";
-import { Download, Filter, Printer, Sparkles, X } from "lucide-react";
+import JSZip from "jszip";
+import { toBlob, toPng } from "html-to-image";
+import { Download, FileArchive, Filter, Printer, Sparkles, X } from "lucide-react";
 import TypingMath from "./TypingMath";
 import {
   TRANSFORM_LEVEL_LABELS,
@@ -26,6 +27,8 @@ type DrillFilter =
   | { kind: "source"; documentId: string; label: string }
   | { kind: "unit"; unit: string }
   | { kind: "problem"; problemId: string; label: string };
+
+const PROBLEMS_PER_PAGE = 4;
 
 const DNA_AXES: Array<{ key: keyof ExamAnalysisReportData["dna"]; label: string }> = [
   { key: "calculation", label: "계산량" },
@@ -78,7 +81,9 @@ export default function ExamAnalysisReport({
   const [flowMode, setFlowMode] = useState<"difficulty" | "minutes" | "trend">("difficulty");
   const [drillFilter, setDrillFilter] = useState<DrillFilter>({ kind: "all" });
   const [exporting, setExporting] = useState(false);
-  const canvasRef = useRef<HTMLDivElement>(null);
+  const [exportProgress, setExportProgress] = useState("");
+  const [exportingPageKey, setExportingPageKey] = useState<string | null>(null);
+  const pagesContainerRef = useRef<HTMLDivElement>(null);
 
   const isEditorial = theme === "editorial-blue";
   const accentPrimary = isEditorial ? "#4c9aff" : "#3eb795";
@@ -135,23 +140,95 @@ export default function ExamAnalysisReport({
     return { twin, modified, applied, none };
   }, [report.problems]);
 
-  async function handleExportPng() {
-    if (!canvasRef.current || exporting) return;
-    setExporting(true);
+  const problemPages = useMemo(() => {
+    const chunks: AnalyzedExamProblem[][] = [];
+    for (let i = 0; i < filteredProblems.length; i += PROBLEMS_PER_PAGE) {
+      chunks.push(filteredProblems.slice(i, i + PROBLEMS_PER_PAGE));
+    }
+    if (chunks.length === 0) chunks.push([]);
+    return chunks;
+  }, [filteredProblems]);
+
+  const totalPages = 2 + problemPages.length;
+  const safeBaseTitle = report.title.replace(/[\\/:*?"<>|]/g, "_").trim() || "시험지_분석리포트";
+  const exportBgColor = isEditorial ? "#f5f3ec" : "#f4f5f2";
+  const exportFilter = (node: HTMLElement) => !(node instanceof HTMLElement && node.dataset.exportHide === "true");
+
+  async function handleExportSinglePage(pageKey: string, fileSuffix: string) {
+    if (!pagesContainerRef.current || exporting || exportingPageKey) return;
+    const node = pagesContainerRef.current.querySelector<HTMLElement>(`[data-analysis-page="${pageKey}"]`);
+    if (!node) return;
+    setExportingPageKey(pageKey);
     try {
-      const dataUrl = await toPng(canvasRef.current, {
+      await document.fonts.ready;
+      const dataUrl = await toPng(node, {
         pixelRatio: 2,
         cacheBust: true,
-        backgroundColor: isEditorial ? "#f5f3ec" : "#f4f5f2",
+        backgroundColor: exportBgColor,
+        filter: exportFilter,
       });
       const link = document.createElement("a");
-      link.download = `${report.title.replace(/[\\/:*?"<>|]/g, "_")}_분석리포트.png`;
+      link.download = `${safeBaseTitle}_${fileSuffix}.png`;
       link.href = dataUrl;
       link.click();
     } catch {
       window.print();
     } finally {
+      setExportingPageKey(null);
+    }
+  }
+
+  async function handleExportAllPagesZip() {
+    if (!pagesContainerRef.current || exporting || exportingPageKey) return;
+    const pageNodes = Array.from(pagesContainerRef.current.querySelectorAll<HTMLElement>("[data-analysis-page]"));
+    if (pageNodes.length === 0) return;
+
+    setExporting(true);
+    setExportProgress(`페이지 준비 중 (0/${pageNodes.length})...`);
+    try {
+      await document.fonts.ready;
+      if (pageNodes.length === 1) {
+        const dataUrl = await toPng(pageNodes[0], {
+          pixelRatio: 2,
+          cacheBust: true,
+          backgroundColor: exportBgColor,
+          filter: exportFilter,
+        });
+        const link = document.createElement("a");
+        link.download = `${safeBaseTitle}_p1.png`;
+        link.href = dataUrl;
+        link.click();
+        return;
+      }
+
+      const zip = new JSZip();
+      for (let i = 0; i < pageNodes.length; i++) {
+        setExportProgress(`PNG 생성 중 (${i + 1}/${pageNodes.length})...`);
+        const node = pageNodes[i];
+        const slug = node.dataset.pageSlug || `p${i + 1}`;
+        const blob = await toBlob(node, {
+          pixelRatio: 2,
+          cacheBust: true,
+          backgroundColor: exportBgColor,
+          filter: exportFilter,
+        });
+        if (!blob) throw new Error(`Page ${i + 1} export failed`);
+        zip.file(`${String(i + 1).padStart(2, "0")}_${slug}.png`, blob);
+      }
+
+      setExportProgress("ZIP 압축 중...");
+      const zipBlob = await zip.generateAsync({ type: "blob" });
+      const url = URL.createObjectURL(zipBlob);
+      const link = document.createElement("a");
+      link.download = `${safeBaseTitle}_${pageNodes.length}페이지.zip`;
+      link.href = url;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch {
+      window.print();
+    } finally {
       setExporting(false);
+      setExportProgress("");
     }
   }
 
@@ -242,24 +319,42 @@ export default function ExamAnalysisReport({
         </div>
         <div className={styles.toolbarGroup}>
           <button type="button" className={styles.actionBtn} onClick={() => window.print()}>
-            <Printer size={13} /> PDF 인쇄
+            <Printer size={13} /> PDF 인쇄 ({totalPages}p)
           </button>
           <button
             type="button"
             className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
-            onClick={() => void handleExportPng()}
-            disabled={exporting}
+            onClick={() => void handleExportAllPagesZip()}
+            disabled={exporting || Boolean(exportingPageKey)}
           >
-            <Download size={13} /> {exporting ? "PNG 생성 중..." : "리포트 PNG 저장"}
+            <FileArchive size={13} /> {exporting ? exportProgress || "PNG 생성 중..." : `페이지별 PNG 저장 (${totalPages}장 ZIP)`}
           </button>
         </div>
       </div>
 
-      {/* Infographic Report Canvas */}
-      <div
-        ref={canvasRef}
-        className={`${styles.reportCanvas} ${isEditorial ? styles.themeEditorial : styles.themeMint}`}
-      >
+      {/* Multi-Page Infographic Sheets */}
+      <div ref={pagesContainerRef} className={styles.pagesStack}>
+        {/* ==================== PAGE 1: Header + Section 01 + 02 + 03 ==================== */}
+        <div className={styles.pageBlock}>
+          <div className={styles.pageControlBar} data-export-hide="true">
+            <span className={styles.pageTag}>
+              <span className={styles.pageTagNum}>Page 1 / {totalPages}</span>
+              시험 개요 · 출제 흐름 · 교재 연계율
+            </span>
+            <button
+              type="button"
+              className={styles.actionBtn}
+              disabled={exporting || Boolean(exportingPageKey)}
+              onClick={() => void handleExportSinglePage("page-1", "p1_시험개요")}
+            >
+              <Download size={12} /> {exportingPageKey === "page-1" ? "저장 중..." : "1페이지 PNG 저장"}
+            </button>
+          </div>
+          <div
+            data-analysis-page="page-1"
+            data-page-slug="시험개요_및_연계율"
+            className={`${styles.reportCanvas} ${styles.pageSheet} ${isEditorial ? styles.themeEditorial : styles.themeMint}`}
+          >
         {/* Report Header */}
         <header className={styles.reportHeader}>
           <span className={styles.editorialEyebrow}>
@@ -789,7 +884,45 @@ export default function ExamAnalysisReport({
             </section>
           </div>
 
-          {/* SECTION 04: Exam DNA 6-Axis Radar + Strategy Summary */}
+          <footer className={styles.pageFooter}>
+            <span>{report.title} · {report.academyName}</span>
+            <span>Page 1 / {totalPages}</span>
+          </footer>
+        </div>
+        </div>
+        </div>
+
+        {/* ==================== PAGE 2: Section 04 (DNA & Strategy) + Section 05 (Transform & Action) ==================== */}
+        <div className={styles.pageBlock}>
+          <div className={styles.pageControlBar} data-export-hide="true">
+            <span className={styles.pageTag}>
+              <span className={styles.pageTagNum}>Page 2 / {totalPages}</span>
+              시험지 DNA 6축 · 변형 강도 · 등급별 대비 전략
+            </span>
+            <button
+              type="button"
+              className={styles.actionBtn}
+              disabled={exporting || Boolean(exportingPageKey)}
+              onClick={() => void handleExportSinglePage("page-2", "p2_DNA_대비전략")}
+            >
+              <Download size={12} /> {exportingPageKey === "page-2" ? "저장 중..." : "2페이지 PNG 저장"}
+            </button>
+          </div>
+          <div
+            data-analysis-page="page-2"
+            data-page-slug="DNA_및_대비전략"
+            className={`${styles.reportCanvas} ${styles.pageSheet} ${isEditorial ? styles.themeEditorial : styles.themeMint}`}
+          >
+            <div className={styles.runningHeader}>
+              <span className={styles.runningHeaderTitle}>
+                <strong>{report.title}</strong>
+                <span className={styles.runningHeaderSub}>· DNA 프로파일 & 대비 전략</span>
+              </span>
+              <span>Page 2 / {totalPages}</span>
+            </div>
+
+            <div className={styles.sectionsStack}>
+              {/* SECTION 04: Exam DNA 6-Axis Radar + Strategy Summary */}
           <section className={styles.card}>
             {renderSectionHeader(
               "04",
@@ -1044,176 +1177,248 @@ export default function ExamAnalysisReport({
               )}
             </div>
           </section>
+            </div>
 
-          {/* SECTION 06: Interactive Problem-by-Problem Evidence Comparison */}
-          <section className={styles.card}>
-            {renderSectionHeader(
-              "06",
-              `문항별 근거 대조 매트릭스 (${filteredProblems.length}/${report.problems.length}문항)`,
-              "위 그래프의 단원·교재·문항을 클릭하면 해당 문항의 원본·변형 근거를 즉시 대조할 수 있습니다."
-            )}
+            <footer className={styles.pageFooter}>
+              <span>{report.title} · {report.academyName}</span>
+              <span>Page 2 / {totalPages}</span>
+            </footer>
+          </div>
+        </div>
 
-            <div className={styles.filterBar}>
-              <button
-                type="button"
-                className={`${styles.filterChip} ${drillFilter.kind === "all" ? styles.filterChipActive : ""}`}
-                onClick={() => setDrillFilter({ kind: "all" })}
-              >
-                전체 ({report.problems.length})
-              </button>
-              <button
-                type="button"
-                className={`${styles.filterChip} ${drillFilter.kind === "linked" ? styles.filterChipActive : ""}`}
-                onClick={() => setDrillFilter({ kind: "linked" })}
-              >
-                라이브러리 연계 ({report.summary.linkedProblemCount})
-              </button>
-              <button
-                type="button"
-                className={`${styles.filterChip} ${drillFilter.kind === "hard" ? styles.filterChipActive : ""}`}
-                onClick={() => setDrillFilter({ kind: "hard" })}
-              >
-                고난도·킬러 ({report.summary.hardProblemCount})
-              </button>
-              {(drillFilter.kind === "source" || drillFilter.kind === "unit" || drillFilter.kind === "problem") && (
+        {/* ==================== PAGE 3+: Section 06 (Problem-by-Problem Evidence, 4 per page) ==================== */}
+        {problemPages.map((pageProblems, chunkIdx) => {
+          const pageNumber = 3 + chunkIdx;
+          const pageKey = `page-${pageNumber}`;
+          const firstNum = pageProblems[0]?.number;
+          const lastNum = pageProblems[pageProblems.length - 1]?.number;
+          const rangeLabel =
+            pageProblems.length > 0
+              ? firstNum === lastNum
+                ? `${firstNum}번`
+                : `${firstNum}~${lastNum}번`
+              : "없음";
+          const fileSlug = `문항대조_${rangeLabel.replace(/[^0-9a-zA-Z가-힣~-]/g, "")}`;
+
+          return (
+            <div key={pageKey} className={styles.pageBlock}>
+              <div className={styles.pageControlBar} data-export-hide="true">
+                <span className={styles.pageTag}>
+                  <span className={styles.pageTagNum}>Page {pageNumber} / {totalPages}</span>
+                  문항별 근거 대조 ({rangeLabel})
+                </span>
                 <button
                   type="button"
-                  className={`${styles.filterChip} ${styles.filterChipActive}`}
-                  onClick={() => setDrillFilter({ kind: "all" })}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                  className={styles.actionBtn}
+                  disabled={exporting || Boolean(exportingPageKey)}
+                  onClick={() => void handleExportSinglePage(pageKey, `p${pageNumber}_${fileSlug}`)}
                 >
-                  <Filter size={11} />
-                  {drillFilter.kind === "source"
-                    ? `자료: ${drillFilter.label}`
-                    : drillFilter.kind === "unit"
-                      ? `단원: ${drillFilter.unit}`
-                      : `문항: ${drillFilter.label}`}
-                  <X size={11} />
+                  <Download size={12} /> {exportingPageKey === pageKey ? "저장 중..." : `${pageNumber}페이지 PNG 저장`}
                 </button>
-              )}
-            </div>
+              </div>
+              <div
+                data-analysis-page={pageKey}
+                data-page-slug={fileSlug}
+                className={`${styles.reportCanvas} ${styles.pageSheet} ${isEditorial ? styles.themeEditorial : styles.themeMint}`}
+              >
+                <div className={styles.runningHeader}>
+                  <span className={styles.runningHeaderTitle}>
+                    <strong>{report.title}</strong>
+                    <span className={styles.runningHeaderSub}>· 문항별 근거 대조 ({rangeLabel})</span>
+                  </span>
+                  <span>Page {pageNumber} / {totalPages}</span>
+                </div>
 
-            <div className={styles.compareList}>
-              {filteredProblems.map(prob => {
-                const isMatched = Boolean(prob.matchedDocumentId && prob.transformLevel !== "none");
-                return (
-                  <div key={prob.id} className={styles.compareCard}>
-                    <div className={styles.compareHead}>
-                      <div className={styles.compareBadges}>
-                        <strong style={{ fontSize: 13.5, color: "#0f172a" }}>{prob.number}번</strong>
-                        <span
-                          className={styles.badgePill}
-                          style={{ background: "#f1f5f9", color: "#334155" }}
-                        >
-                          {prob.questionType} · {prob.pointsLabel}
-                        </span>
-                        <span
-                          className={styles.badgePill}
-                          style={{ background: "#e0f2fe", color: "#0369a1" }}
-                        >
-                          {prob.unit}
-                        </span>
-                        <span
-                          className={styles.badgePill}
-                          style={{
-                            background: prob.difficulty >= 4 ? "#fee2e2" : prob.difficulty === 3 ? "#fef3c7" : "#dcfce7",
-                            color: prob.difficulty >= 4 ? "#b91c1c" : prob.difficulty === 3 ? "#92400e" : "#166534",
-                          }}
-                        >
-                          난이도 {prob.difficulty}/5 ({prob.estimatedMinutes}분)
-                        </span>
-                        <span
-                          className={styles.badgePill}
-                          style={{
-                            background: isMatched ? "#dbeafe" : "#f1f5f9",
-                            color: isMatched ? "#1d4ed8" : "#64748b",
-                          }}
-                        >
-                          {TRANSFORM_LEVEL_LABELS[prob.transformLevel]}
-                          {isMatched ? ` · 유사도 ${prob.similarityScore}%` : ""}
-                        </span>
-                      </div>
+                <div className={styles.sectionsStack}>
+                  <section className={styles.card}>
+                    {renderSectionHeader(
+                      "06",
+                      `문항별 근거 대조 매트릭스 (${rangeLabel} · 전체 ${filteredProblems.length}/${report.problems.length}문항)`,
+                      chunkIdx === 0
+                        ? "위 그래프의 단원·교재·문항을 클릭하면 해당 문항의 원본·변형 근거를 즉시 대조할 수 있습니다."
+                        : `문항별 출제 개념·변형 분석·풀이 전략 (${chunkIdx + 1}/${problemPages.length})`
+                    )}
 
-                      {onSpawnVariantFromProblem && (
+                    {chunkIdx === 0 && (
+                      <div className={styles.filterBar} data-export-hide="true">
                         <button
                           type="button"
-                          className={styles.actionBtn}
-                          onClick={() => onSpawnVariantFromProblem(prob)}
+                          className={`${styles.filterChip} ${drillFilter.kind === "all" ? styles.filterChipActive : ""}`}
+                          onClick={() => setDrillFilter({ kind: "all" })}
                         >
-                          <Sparkles size={12} /> 유사 변형 출제
+                          전체 ({report.problems.length})
                         </button>
-                      )}
-                    </div>
-
-                    <div className={styles.compareCols}>
-                      <div className={styles.compareColBox}>
-                        <div className={styles.compareColTitle}>
-                          <span>시험지 OCR 문항</span>
-                          <span>핵심: {prob.coreConcept}</span>
-                        </div>
-                        <TypingMath text={prob.question} />
-                        {prob.boxContent && (
-                          <div
-                            style={{
-                              marginTop: 6,
-                              padding: "6px 8px",
-                              background: "#ffffff",
-                              border: "1px solid #cbd5e1",
-                              borderRadius: 6,
-                            }}
+                        <button
+                          type="button"
+                          className={`${styles.filterChip} ${drillFilter.kind === "linked" ? styles.filterChipActive : ""}`}
+                          onClick={() => setDrillFilter({ kind: "linked" })}
+                        >
+                          라이브러리 연계 ({report.summary.linkedProblemCount})
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.filterChip} ${drillFilter.kind === "hard" ? styles.filterChipActive : ""}`}
+                          onClick={() => setDrillFilter({ kind: "hard" })}
+                        >
+                          고난도·킬러 ({report.summary.hardProblemCount})
+                        </button>
+                        {(drillFilter.kind === "source" || drillFilter.kind === "unit" || drillFilter.kind === "problem") && (
+                          <button
+                            type="button"
+                            className={`${styles.filterChip} ${styles.filterChipActive}`}
+                            onClick={() => setDrillFilter({ kind: "all" })}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                           >
-                            <TypingMath text={prob.boxContent} />
-                          </div>
+                            <Filter size={11} />
+                            {drillFilter.kind === "source"
+                              ? `자료: ${drillFilter.label}`
+                              : drillFilter.kind === "unit"
+                                ? `단원: ${drillFilter.unit}`
+                                : `문항: ${drillFilter.label}`}
+                            <X size={11} />
+                          </button>
                         )}
-                        {prob.figure && <img src={prob.figure} alt="시험지 문항 그림" className={styles.compareThumb} />}
                       </div>
+                    )}
 
-                      <div
-                        className={`${styles.compareColBox} ${isMatched ? styles.compareColBoxMatched : ""}`}
-                      >
-                        <div className={styles.compareColTitle}>
-                          <span>
-                            {isMatched
-                              ? `매칭 자료: ${prob.matchedDocumentTitle} ${prob.matchedProblemNumber}번${
-                                  prob.matchedSourcePage ? ` (p.${prob.matchedSourcePage})` : ""
-                                }`
-                              : "라이브러리 매칭 결과"}
-                          </span>
-                        </div>
-                        {isMatched && prob.matchedProblemQuestion ? (
-                          <>
-                            <TypingMath text={prob.matchedProblemQuestion} />
-                            {prob.matchedProblemFigure && (
-                              <img
-                                src={prob.matchedProblemFigure}
-                                alt="라이브러리 원본 그림"
-                                className={styles.compareThumb}
-                              />
-                            )}
-                            <div style={{ marginTop: 8, fontSize: 11.5, color: "#1d4ed8", fontWeight: 700 }}>
-                              ✦ 변형 분석: {prob.transformNote}
+                    {pageProblems.length === 0 ? (
+                      <div className={styles.emptyLibraryBox}>
+                        <strong>선택한 조건에 해당하는 문항이 없습니다.</strong>
+                        상단 필터를 &lsquo;전체&rsquo;로 변경해 모든 문항을 확인하세요.
+                      </div>
+                    ) : (
+                      <div className={styles.compareList}>
+                        {pageProblems.map(prob => {
+                          const isMatched = Boolean(prob.matchedDocumentId && prob.transformLevel !== "none");
+                          return (
+                            <div key={prob.id} className={styles.compareCard}>
+                              <div className={styles.compareHead}>
+                                <div className={styles.compareBadges}>
+                                  <strong style={{ fontSize: 13.5, color: "#0f172a" }}>{prob.number}번</strong>
+                                  <span
+                                    className={styles.badgePill}
+                                    style={{ background: "#f1f5f9", color: "#334155" }}
+                                  >
+                                    {prob.questionType} · {prob.pointsLabel}
+                                  </span>
+                                  <span
+                                    className={styles.badgePill}
+                                    style={{ background: "#e0f2fe", color: "#0369a1" }}
+                                  >
+                                    {prob.unit}
+                                  </span>
+                                  <span
+                                    className={styles.badgePill}
+                                    style={{
+                                      background: prob.difficulty >= 4 ? "#fee2e2" : prob.difficulty === 3 ? "#fef3c7" : "#dcfce7",
+                                      color: prob.difficulty >= 4 ? "#b91c1c" : prob.difficulty === 3 ? "#92400e" : "#166534",
+                                    }}
+                                  >
+                                    난이도 {prob.difficulty}/5 ({prob.estimatedMinutes}분)
+                                  </span>
+                                  <span
+                                    className={styles.badgePill}
+                                    style={{
+                                      background: isMatched ? "#dbeafe" : "#f1f5f9",
+                                      color: isMatched ? "#1d4ed8" : "#64748b",
+                                    }}
+                                  >
+                                    {TRANSFORM_LEVEL_LABELS[prob.transformLevel]}
+                                    {isMatched ? ` · 유사도 ${prob.similarityScore}%` : ""}
+                                  </span>
+                                </div>
+
+                                {onSpawnVariantFromProblem && (
+                                  <button
+                                    type="button"
+                                    className={styles.actionBtn}
+                                    data-export-hide="true"
+                                    onClick={() => onSpawnVariantFromProblem(prob)}
+                                  >
+                                    <Sparkles size={12} /> 유사 변형 출제
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className={styles.compareCols}>
+                                <div className={styles.compareColBox}>
+                                  <div className={styles.compareColTitle}>
+                                    <span>시험지 OCR 문항</span>
+                                    <span>핵심: {prob.coreConcept}</span>
+                                  </div>
+                                  <TypingMath text={prob.question} />
+                                  {prob.boxContent && (
+                                    <div
+                                      style={{
+                                        marginTop: 6,
+                                        padding: "6px 8px",
+                                        background: "#ffffff",
+                                        border: "1px solid #cbd5e1",
+                                        borderRadius: 6,
+                                      }}
+                                    >
+                                      <TypingMath text={prob.boxContent} />
+                                    </div>
+                                  )}
+                                  {prob.figure && <img src={prob.figure} alt="시험지 문항 그림" className={styles.compareThumb} />}
+                                </div>
+
+                                <div
+                                  className={`${styles.compareColBox} ${isMatched ? styles.compareColBoxMatched : ""}`}
+                                >
+                                  <div className={styles.compareColTitle}>
+                                    <span>
+                                      {isMatched
+                                        ? `매칭 자료: ${prob.matchedDocumentTitle} ${prob.matchedProblemNumber}번${
+                                            prob.matchedSourcePage ? ` (p.${prob.matchedSourcePage})` : ""
+                                          }`
+                                        : "라이브러리 매칭 결과"}
+                                    </span>
+                                  </div>
+                                  {isMatched && prob.matchedProblemQuestion ? (
+                                    <>
+                                      <TypingMath text={prob.matchedProblemQuestion} />
+                                      {prob.matchedProblemFigure && (
+                                        <img
+                                          src={prob.matchedProblemFigure}
+                                          alt="라이브러리 원본 그림"
+                                          className={styles.compareThumb}
+                                        />
+                                      )}
+                                      <div style={{ marginTop: 8, fontSize: 11.5, color: "#1d4ed8", fontWeight: 700 }}>
+                                        ✦ 변형 분석: {prob.transformNote}
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <div style={{ color: "#64748b" }}>{prob.transformNote}</div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className={styles.compareMetaFoot}>
+                                <div>
+                                  <strong>풀이 전략:</strong> {prob.solvingStrategy}
+                                </div>
+                                <div>
+                                  <strong>실수·함정 포인트:</strong> {prob.trapPoint}
+                                </div>
+                              </div>
                             </div>
-                          </>
-                        ) : (
-                          <div style={{ color: "#64748b" }}>{prob.transformNote}</div>
-                        )}
+                          );
+                        })}
                       </div>
-                    </div>
+                    )}
+                  </section>
+                </div>
 
-                    <div className={styles.compareMetaFoot}>
-                      <div>
-                        <strong>풀이 전략:</strong> {prob.solvingStrategy}
-                      </div>
-                      <div>
-                        <strong>실수·함정 포인트:</strong> {prob.trapPoint}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+                <footer className={styles.pageFooter}>
+                  <span>{report.title} · {report.academyName}</span>
+                  <span>Page {pageNumber} / {totalPages}</span>
+                </footer>
+              </div>
             </div>
-          </section>
-        </div>
+          );
+        })}
       </div>
     </div>
   );

@@ -234,7 +234,53 @@ export default function StudioExamAnalysisPanel({
         const pages = await readSource(file);
         const pageResults: ExamProblemInput[][] = Array.from({ length: pages.length }, () => []);
         let completedPages = 0;
-        const OCR_CONCURRENCY = 3;
+        const OCR_CONCURRENCY = 2;
+        const NON_RETRYABLE_CODES = new Set([
+          "GEMINI_API_KEY_INVALID",
+          "GEMINI_BILLING_REQUIRED",
+          "GEMINI_REGION_UNSUPPORTED",
+          "GEMINI_IMAGE_INVALID",
+          "GEMINI_SCHEMA_INVALID",
+          "GEMINI_HTTP_401",
+          "GEMINI_HTTP_403",
+          "GEMINI_HTTP_404",
+        ]);
+
+        const extractPageWithRetry = async (base64: string, pageNum: number, pageName: string) => {
+          const maxRetries = 2;
+          for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+              const res = await fetch("/api/typing/extract", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({ image: base64, mimeType: "image/jpeg" }),
+              });
+              const data = await res.json().catch(() => null);
+              if (res.ok) return data;
+              const code = typeof data?.code === "string" ? data.code : "";
+              const isTransient =
+                (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) &&
+                !NON_RETRYABLE_CODES.has(code);
+              if (isTransient && attempt < maxRetries) {
+                const waitMs = 1600 * (attempt + 1);
+                setStepLabel(`1/3 Gemini 일시 혼잡(${code || res.status}) — ${pageNum}쪽 자동 재시도 중 (${attempt + 1}/${maxRetries})...`);
+                await new Promise(resolve => setTimeout(resolve, waitMs));
+                continue;
+              }
+              throw new Error(data?.error || `${pageName} OCR 처리 실패 (HTTP ${res.status})`);
+            } catch (err) {
+              if (attempt < maxRetries && err instanceof TypeError) {
+                await new Promise(resolve => setTimeout(resolve, 1600 * (attempt + 1)));
+                continue;
+              }
+              throw err;
+            }
+          }
+          throw new Error(`${pageName} OCR 처리에 실패했습니다.`);
+        };
 
         for (let batchStart = 0; batchStart < pages.length; batchStart += OCR_CONCURRENCY) {
           const batch = pages.slice(batchStart, batchStart + OCR_CONCURRENCY);
@@ -245,18 +291,7 @@ export default function StudioExamAnalysisPanel({
             batch.map(async (page, offset) => {
               const pageIdx = batchStart + offset;
               const base64 = page.image.includes(",") ? page.image.split(",")[1] : page.image;
-              const res = await fetch("/api/typing/extract", {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                },
-                body: JSON.stringify({ image: base64, mimeType: "image/jpeg" }),
-              });
-              const data = await res.json().catch(() => null);
-              if (!res.ok) {
-                throw new Error(data?.error || `${page.name} OCR 처리 실패 (HTTP ${res.status})`);
-              }
+              const data = await extractPageWithRetry(base64, pageIdx + 1, page.name);
               const items: ExamProblemInput[] = [];
               if (Array.isArray(data?.problems)) {
                 const normalized = normalizeProblems(data.problems, pageIdx + 1);

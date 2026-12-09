@@ -197,16 +197,29 @@ export default function StudioLibraryPanel({
               `${file.name} OCR 문항 추출 중 (${idx + 1}/${targetIndices.length}쪽 · p.${pageIndex + 1})...`
             );
             const base64 = page.image.includes(",") ? page.image.split(",")[1] : page.image;
-            const res = await fetch("/api/typing/extract", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-              },
-              body: JSON.stringify({ image: base64, mimeType: "image/jpeg" }),
-            });
-            const data = await res.json().catch(() => null);
-            if (!res.ok) {
+            let data: { problems?: unknown[]; error?: string; code?: string } | null = null;
+            for (let attempt = 0; attempt <= 2; attempt++) {
+              const res = await fetch("/api/typing/extract", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({ image: base64, mimeType: "image/jpeg" }),
+              });
+              data = await res.json().catch(() => null);
+              if (res.ok) break;
+              const code = typeof data?.code === "string" ? data.code : "";
+              const isTransient =
+                (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) &&
+                !["GEMINI_API_KEY_INVALID", "GEMINI_BILLING_REQUIRED", "GEMINI_REGION_UNSUPPORTED", "GEMINI_IMAGE_INVALID", "GEMINI_SCHEMA_INVALID", "GEMINI_HTTP_401", "GEMINI_HTTP_403", "GEMINI_HTTP_404"].includes(code);
+              if (isTransient && attempt < 2) {
+                setIndexingProgress(
+                  `${file.name} Gemini 일시 혼잡(${code || res.status}) — p.${pageIndex + 1} 자동 재시도 중 (${attempt + 1}/2)...`
+                );
+                await new Promise(resolve => setTimeout(resolve, 1600 * (attempt + 1)));
+                continue;
+              }
               throw new Error(data?.error || `${page.name} OCR 처리 실패 (HTTP ${res.status})`);
             }
             if (Array.isArray(data?.problems)) {

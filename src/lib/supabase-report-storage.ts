@@ -49,6 +49,12 @@ import type { LessonRecord, ReportRecord } from "../types/report";
 import type { WrongAnswerRecord } from "../types/wrong-answer";
 import type { HandoffRecord } from "../types/handoff";
 import { validateDailySave, type StudentDailyRecord, type StudentDailySave } from '../types/student-daily';
+import {
+  sanitizeWinterPlannerData,
+  winterPlannerKey,
+  type WinterPlannerData,
+  type WinterPlannerStore,
+} from '../app/report/new/winter-planner';
 
 export async function loadStudentDaily(month: string): Promise<StudentDailyRecord[]> {
   const start = `${month}-01`, endDate = new Date(`${start}T00:00:00Z`);
@@ -237,4 +243,52 @@ export async function saveDefaultImportExamTitle(title: string): Promise<string>
     .upsert({ default_import_exam_title: clean, updated_at: new Date().toISOString() }, { onConflict: "academy_id" });
   if (upserted.error && error) throw storageError(error);
   return clean;
+}
+
+export async function loadWinterPlanners(start: string, end: string, studentIds: string[]): Promise<WinterPlannerStore> {
+  if (!studentIds.length || !start || !end) return {};
+  const resultMap: WinterPlannerStore = {};
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase
+      .from("cosmath_winter_planners")
+      .select("student_id, record_date, payload")
+      .in("student_id", studentIds)
+      .gte("record_date", start)
+      .lte("record_date", end)
+      .order("record_date")
+      .order("id")
+      .range(offset, offset + 999);
+    if (error) throw storageError(error);
+    for (const row of (data ?? []) as { student_id: string; record_date: string; payload: unknown }[]) {
+      const sanitized = sanitizeWinterPlannerData(row.payload);
+      if (sanitized) {
+        resultMap[winterPlannerKey(row.student_id, String(row.record_date).slice(0, 10))] = sanitized;
+      }
+    }
+    if ((data?.length ?? 0) < 1000) return resultMap;
+  }
+}
+
+export async function saveWinterPlanner(
+  studentId: string,
+  recordDate: string,
+  data: WinterPlannerData
+): Promise<WinterPlannerData> {
+  const sanitized = sanitizeWinterPlannerData(data);
+  if (!sanitized) throw new Error("윈터스쿨 플래너 데이터가 올바르지 않습니다.");
+  const { data: saved, error } = await supabase
+    .from("cosmath_winter_planners")
+    .upsert(
+      {
+        student_id: studentId,
+        record_date: recordDate,
+        payload: sanitized,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "student_id,record_date" }
+    )
+    .select("payload")
+    .single();
+  if (error) throw storageError(error);
+  return sanitizeWinterPlannerData(saved?.payload) ?? sanitized;
 }

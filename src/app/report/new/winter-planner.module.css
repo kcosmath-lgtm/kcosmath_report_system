@@ -1,0 +1,949 @@
+.sheet {
+  width: var(--report-width, 794px);
+  min-height: var(--report-height, 1123px);
+  box-sizing: border-box;
+  margin: 0 auto 24px;
+  background: linear-gradient(180deg, #33526e 0%, #4d7494 34%, #82abc5 72%, #c9e1ee 100%);
+  color: #243b53;
+  font-family: 'Pretendard', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, sans-serif;
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 10px 32px rgba(24, 48, 74, 0.18);
+}
+
+@media screen {
+  :global([data-active=true]) .sheet {
+    zoom: var(--preview-scale, 1);
+  }
+}
+
+@media print {
+  .sheet {
+    width: 100%;
+    min-height: 265mm;
+    padding: 0 !important;
+    box-shadow: none;
+    margin: 0;
+    border-radius: 0;
+    break-after: page;
+    page: portraitReport;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+    zoom: 1 !important;
+  }
+  :global([data-orientation=landscape]) .sheet {
+    min-height: 186mm;
+    page: landscapeReport;
+  }
+  .sheet:last-child {
+    break-after: auto;
+  }
+}
+
+.backdropSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.inner {
+  position: relative;
+  z-index: 1;
+  padding: 18px 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: var(--report-height, 1123px);
+  box-sizing: border-box;
+}
+
+/* Centered Winter Header with Snowmen */
+.header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 2px 6px 2px;
+}
+
+.header[data-title-pos="left"] {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.header[data-title-pos="right"] {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.logoWrap {
+  display: flex;
+  justify-content: center;
+}
+
+.logoImg {
+  object-fit: contain;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  padding: 3px 8px;
+  box-shadow: 0 3px 10px rgba(20, 40, 64, 0.16);
+}
+
+.heroTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.snowmanWrap {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 3px 5px rgba(20, 40, 65, 0.22));
+}
+
+.titleStack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.header[data-title-pos="left"] .titleStack {
+  align-items: flex-start;
+}
+
+.header[data-title-pos="right"] .titleStack {
+  align-items: flex-end;
+}
+
+.eyebrowRow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.cycleBadge {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #f0f9ff;
+}
+
+.subTitle {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: rgba(240, 249, 255, 0.92);
+  text-shadow: 0 1px 3px rgba(20, 40, 65, 0.3);
+}
+
+.mainTitle {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 1.18;
+  color: #ffffff;
+  text-shadow:
+    -2px -2px 0 #233858,
+    2px -2px 0 #233858,
+    -2px 2px 0 #233858,
+    2px 2px 0 #233858,
+    0 3px 8px rgba(15, 32, 56, 0.32);
+}
+
+.metaPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
+  border-radius: 14px;
+  padding: 6px 18px;
+  box-shadow: 0 4px 14px rgba(25, 48, 74, 0.14);
+}
+
+.metaDivider {
+  color: #cbd5e1;
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.studentName {
+  font-size: 12.5px;
+  font-weight: 900;
+  color: #1e3a5f;
+}
+
+.studentName small {
+  font-size: 11px;
+  font-weight: 700;
+  color: #54738e;
+}
+
+.dateLine {
+  font-size: 12px;
+  font-weight: 800;
+  color: #365a78;
+}
+
+.ddayInput {
+  background: #edf5fb;
+  border: 1px dashed #93b5cf;
+  border-radius: 999px;
+  color: #2b506e;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 10px;
+  width: 112px;
+  text-align: center;
+  outline: none;
+  font-family: inherit;
+}
+
+.ddayInput::placeholder {
+  color: #7c9cb5;
+  font-weight: 600;
+}
+
+/* KPI Strip (Centered Cards floating over winter backdrop) */
+.kpiGrid {
+  display: grid;
+  grid-template-columns: 1.05fr 1.1fr 0.9fr 1.15fr;
+  gap: 9px;
+}
+
+.kpiCard {
+  background: rgba(255, 255, 255, 0.97);
+  border: 1.5px solid rgba(255, 255, 255, 0.98);
+  border-radius: 16px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  box-shadow: 0 5px 15px rgba(25, 50, 78, 0.12);
+}
+
+.kpiCardPrimary {
+  background: linear-gradient(180deg, #ffffff 0%, #eff7fc 100%);
+  border-color: #dbeeff;
+}
+
+.kpiLabel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #4f728f;
+}
+
+.kpiBig {
+  font-size: 19px;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  color: var(--theme-accent, #2c5278);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.kpiSub {
+  font-size: 9.8px;
+  font-weight: 600;
+  color: #627d98;
+}
+
+.timeRangeRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.timeInput {
+  width: 52px;
+  padding: 2px 3px;
+  border: 1px solid #cfe0ee;
+  border-radius: 6px;
+  background: #f5fafe;
+  color: #1e3a5f;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-family: inherit;
+  outline: none;
+}
+
+.timeInput:focus {
+  border-color: #3b6991;
+  background: #ffffff;
+}
+
+.attPill {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.testScoreRow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 9.8px;
+  font-weight: 600;
+  color: #627d98;
+}
+
+.testScoreInput {
+  width: 62px;
+  border: none;
+  border-bottom: 1px dashed #b5cfe2;
+  background: transparent;
+  font-size: 10px;
+  font-weight: 800;
+  color: #1e3a5f;
+  text-align: center;
+  font-family: inherit;
+  outline: none;
+  padding: 0 2px;
+}
+
+.testScoreInput::placeholder {
+  color: #6b89a3;
+  font-weight: 700;
+}
+
+.miniBar {
+  width: 86%;
+  height: 5px;
+  border-radius: 999px;
+  background: #e2edf5;
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.miniBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--theme-accent, #3b6b94);
+}
+
+.statusToggleRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.chipBtn {
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: inherit;
+}
+
+.chipBtnGood {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+.chipBtnWarn {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #b45309;
+}
+
+.chipBtnBad {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+/* Study Goals Frosted White Card (Reference Top Card) */
+.goalCard {
+  background: rgba(255, 255, 255, 0.97);
+  border: 1.5px solid rgba(255, 255, 255, 0.98);
+  border-radius: 18px;
+  padding: 9px 16px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  box-shadow: 0 6px 18px rgba(25, 50, 78, 0.13);
+}
+
+.goalTag {
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: #3a5f7d;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.goalRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1.5px dashed #8eb0ca;
+  padding-bottom: 3px;
+}
+
+.goalSquare {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #4e708c;
+  flex-shrink: 0;
+}
+
+.goalInput {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e3a5f;
+  text-align: center;
+  font-family: inherit;
+  outline: none;
+  padding: 1px 4px;
+}
+
+.goalInput::placeholder {
+  color: #93afc4;
+  font-weight: 500;
+}
+
+/* Main 2-column Winter Planner White Card */
+.mainCardShell {
+  background: rgba(255, 255, 255, 0.97);
+  border: 1.5px solid rgba(255, 255, 255, 0.98);
+  border-radius: 20px;
+  padding: 13px 16px;
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+  box-shadow: 0 7px 22px rgba(25, 50, 78, 0.14);
+}
+
+.colPane {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.colPaneRight {
+  border-left: 1.5px dashed #cde0ee;
+  padding-left: 15px;
+}
+
+.cardHead {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1.5px dashed #b9d1e3;
+}
+
+.cardHeadTitle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 900;
+  color: #355a78;
+  margin: 0;
+}
+
+.cardHeadSub {
+  font-size: 9.8px;
+  font-weight: 700;
+  color: #6b89a3;
+}
+
+/* Subject quick add & task list */
+.taskToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.quickAddGroup {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.quickAddBtn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: inherit;
+}
+
+.quickAddBtn:hover {
+  filter: brightness(0.96);
+}
+
+.taskList {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+}
+
+.taskRow {
+  display: grid;
+  grid-template-columns: 44px 1fr 22px auto;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 3px;
+  border-bottom: 1.5px dashed #b7cfe0;
+}
+
+.taskRowReadonly {
+  grid-template-columns: 44px 1fr 22px;
+}
+
+.subjectBadgeBtn {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 4px;
+  text-align: center;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1.3;
+}
+
+.taskTextInput {
+  border: none;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1e3a5f;
+  font-family: inherit;
+  outline: none;
+  width: 100%;
+  padding: 1px 2px;
+}
+
+.taskTextInputDone {
+  color: #7c96ad;
+  text-decoration: line-through;
+  text-decoration-color: #9cb4c7;
+}
+
+.taskTextInput::placeholder {
+  color: #9cb4c7;
+  font-weight: 500;
+}
+
+.statusBoxBtn {
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
+  border: 1.5px solid #9ab7ce;
+  background: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.removeTaskBtn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.removeTaskBtn:hover {
+  color: #dc2626;
+  background: #fee2e2;
+}
+
+.emptyTasks {
+  font-size: 11px;
+  color: #7c99b2;
+  text-align: center;
+  padding: 16px 8px;
+  border: 1.5px dashed #c8dceb;
+  border-radius: 10px;
+  background: #f8fbfd;
+}
+
+/* Subject breakdown */
+.breakdownBox {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1.5px dashed #c8dceb;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.breakdownBar {
+  height: 9px;
+  border-radius: 999px;
+  background: #eaf3f9;
+  overflow: hidden;
+  display: flex;
+}
+
+.breakdownLegend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px 10px;
+}
+
+.breakdownChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #35546e;
+}
+
+.breakdownDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+/* Motemote 10-minute Time Tracker */
+.paletteRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex-wrap: wrap;
+  background: #f2f8fc;
+  border: 1px solid #d5e5f2;
+  border-radius: 10px;
+  padding: 4px 5px;
+}
+
+.brushBtn {
+  border: 1.5px solid transparent;
+  background: #ffffff;
+  border-radius: 999px;
+  padding: 2px 6px;
+  font-size: 9.5px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: inherit;
+  color: #334e68;
+}
+
+.brushBtnActive {
+  box-shadow: 0 0 0 1.5px #233858;
+}
+
+.clearSlotsBtn {
+  border: 1px solid #cfe0ee;
+  background: #ffffff;
+  color: #54738e;
+  border-radius: 999px;
+  padding: 2px 6px;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: inherit;
+}
+
+.trackerHint {
+  font-size: 9.2px;
+  color: #6b89a3;
+  text-align: center;
+  margin: -2px 0 0;
+}
+
+.trackerTable {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  user-select: none;
+  border: 1.2px solid #b5cfe2;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.trackerTable th {
+  font-size: 8.8px;
+  font-weight: 800;
+  color: #4f728f;
+  background: #edf5fb;
+  padding: 3px 0;
+  border-bottom: 1px solid #b5cfe2;
+  border-right: 1px solid #d9e8f3;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.trackerTable th:first-child {
+  width: 32px;
+  background: #e1eef8;
+  color: #2c5278;
+}
+
+.trackerTable th:last-child {
+  border-right: 0;
+}
+
+.trackerTable td {
+  height: 20px;
+  padding: 0;
+  border-bottom: 1px solid #dceaf4;
+  border-right: 1px solid #dceaf4;
+  position: relative;
+}
+
+.trackerTable tr:last-child td {
+  border-bottom: 0;
+}
+
+.trackerTable td:last-child {
+  border-right: 0;
+}
+
+.trackerHourCell {
+  background: #f3f9fd;
+  text-align: center;
+  font-size: 9.8px;
+  font-weight: 800;
+  color: #355a78;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.trackerHourCell:hover {
+  background: #dcecf8;
+}
+
+.trackerSlotCell {
+  cursor: pointer;
+  transition: opacity 0.08s ease;
+}
+
+.trackerSlotHalf {
+  border-right: 1.5px solid #b5cfe2 !important;
+}
+
+.trackerSlotFill {
+  position: absolute;
+  inset: 2px;
+  border-radius: 3px;
+}
+
+/* Period summary chart (week / month) */
+.periodBars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.periodBarRow {
+  display: grid;
+  grid-template-columns: 58px 1fr 56px;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+}
+
+.periodBarDate {
+  font-weight: 800;
+  color: #35546e;
+  font-variant-numeric: tabular-nums;
+}
+
+.periodBarTrack {
+  height: 14px;
+  border-radius: 6px;
+  background: #edf5fb;
+  overflow: hidden;
+  display: flex;
+}
+
+.periodBarVal {
+  text-align: right;
+  font-weight: 800;
+  color: #1e3a5f;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bottom Notes & Next Plan Frosted White Card */
+.bottomCard {
+  background: rgba(255, 255, 255, 0.97);
+  border: 1.5px solid rgba(255, 255, 255, 0.98);
+  border-radius: 18px;
+  padding: 10px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 6px 18px rgba(25, 50, 78, 0.13);
+}
+
+.feedbackTextarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1.5px dashed #b9d1e3;
+  border-radius: 10px;
+  background: #f8fbfd;
+  padding: 7px 11px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #1e3a5f;
+  text-align: center;
+  font-family: inherit;
+  resize: none;
+  outline: none;
+}
+
+.feedbackTextarea:focus {
+  border-color: #457196;
+  background: #ffffff;
+}
+
+.nextGoalRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #edf5fb;
+  border: 1px solid #c5dced;
+  border-radius: 11px;
+  padding: 6px 12px;
+}
+
+.nextGoalLabel {
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #2f5878;
+  white-space: nowrap;
+}
+
+.nextGoalInput {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1e3a5f;
+  text-align: center;
+  font-family: inherit;
+  outline: none;
+}
+
+.nextGoalInput::placeholder {
+  color: #7c9cb5;
+  font-weight: 500;
+}
+
+.footerNotice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #274864;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  border-radius: 12px;
+  padding: 6px 12px;
+}
+
+/* Landscape compact adjustments */
+.sheet[data-orientation="landscape"] .inner {
+  padding: 14px 24px;
+  gap: 7px;
+}
+
+.sheet[data-orientation="landscape"] .mainTitle {
+  font-size: 21px;
+}
+
+.sheet[data-orientation="landscape"] .trackerTable td {
+  height: 16px;
+}

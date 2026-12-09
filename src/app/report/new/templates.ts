@@ -16,6 +16,7 @@ export type Block = {
 };
 export const themes = {
  saebom:'📘 기본형 (클린 블루 & 화이트)',
+ winterschool:'❄️ 윈터스쿨 양식 (스터디 플래너)',
  miricheck:'📋 하늘색 학원 체크리스트형 (미리캔버스)',
  mirireport:'📒 노랑 인포그래픽 분석형 (미리캔버스)',
  mirigraph:'📊 파스텔 성취도 평가서형 (미리캔버스)',
@@ -32,6 +33,7 @@ export type Theme = keyof typeof themes;
 export const themeArtwork:Partial<Record<Theme,string>> = {notebook:'study-desk',summary:'summary-overview',timeline:'timeline-journey',briefing:'briefing-analysis',planner:'planner-week',letter:'letter-envelope'};
 export const themeColors:Record<Theme,string> = {
  saebom:'#2563eb',
+ winterschool:'#1e3a8a',
  miricheck:'#5b9bd5',
  mirireport:'#eab308',
  mirigraph:'#4f75ff',

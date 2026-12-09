@@ -29,6 +29,8 @@ import {unitProgressPercent,type ProgressBook,type ProgressEntry} from '../../..
 import {wrongAnswerStatus,type StudentDailyRecord} from '../../../types/student-daily';
 import type {WrongAnswerRecord} from '../../../types/wrong-answer';
 import {presets,kinds as kindLabels,type Kind,type Template,type Theme,type BlockSpan,type BlockHeight,type TitlePosition} from './templates';
+import WinterSchoolSheet from './WinterSchoolSheet';
+import type {WinterPlannerData,WinterPlannerStore} from './winter-planner';
 import styles from './builder.module.css';
 
 export type HeaderPatch = {
@@ -2876,6 +2878,8 @@ export default function ReportSheets({
  bulkTargetCount,
  onEditHeader,
  onEditProgress,
+ winterStore,
+ onEditWinterPlanner,
 }:{
  preview:Preview;
  template?:Template;
@@ -2884,10 +2888,12 @@ export default function ReportSheets({
  bulkTargetCount?: number;
  onEditHeader?: (patch: HeaderPatch) => void;
  onEditProgress?: (studentId: string, bookId: string, date: string, patch: { scope?: string; homework?: string; completedPage?: number }) => void;
+ winterStore?: WinterPlannerStore;
+ onEditWinterPlanner?: (studentId: string, date: string, next: WinterPlannerData) => void;
 }){
  const s=computeStudentData(p);
  const cfg=buildLayoutConfig(template, s);
- const theme:Theme=(template.theme==='saebom'||template.theme==='clean'||template.theme==='mirireport'||template.theme==='mirigraph')?(template.theme==='clean'?'saebom':template.theme):'miricheck';
+ const theme:Theme=(template.theme==='saebom'||template.theme==='clean'||template.theme==='winterschool'||template.theme==='mirireport'||template.theme==='mirigraph')?(template.theme==='clean'?'saebom':template.theme):'miricheck';
  const period=template.period==='week'?'week':(template.period==='month'||template.period==='1month'||template.period==='3months')?'month':'day';
  const periodKor=period==='week'?'주간':period==='month'?'월간':'일일';
  const periodEng=period==='week'?'Weekly Learning Report':period==='month'?'Monthly Learning Report':'Daily Learning Report';
@@ -2903,6 +2909,28 @@ export default function ReportSheets({
      '--theme-bar': template.accentColor,
     } as CSSProperties)
   : undefined;
+
+ if (theme === 'winterschool') {
+  return (
+   <WinterSchoolSheet
+    student={{
+     id: p.id,
+     name: p.name,
+     grade: p.grade,
+     group: p.group,
+     start: p.start,
+     end: p.end,
+     dateLabel: s.dateLabel,
+    }}
+    template={template}
+    period={period}
+    periodKor={periodKor}
+    winterStore={winterStore}
+    onEditWinterPlanner={onEditWinterPlanner}
+    customAccentStyle={customAccentStyle}
+   />
+  );
+ }
 
  if (theme === 'saebom') {
   return (

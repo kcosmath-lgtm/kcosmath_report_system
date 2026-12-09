@@ -1,5 +1,11 @@
 import type { Student, StudentGroup } from "../types/student";
 import { validateProgress, type ProgressBook, type ProgressEntry, type ClassBook } from '../types/progress';
+import {
+  sanitizeWinterPlannerData,
+  winterPlannerKey,
+  type WinterPlannerData,
+  type WinterPlannerStore,
+} from '../app/report/new/winter-planner';
 
 export async function loadClassBooks(classId: string): Promise<ClassBook[]> {
   return transaction('readwrite', async tx => {
@@ -404,4 +410,56 @@ export async function saveDefaultImportExamTitle(title: string): Promise<string>
     }
   } catch { /* ignore */ }
   return clean;
+}
+
+const LOCAL_WINTER_PLANNERS_KEY = "cosmath:local-winter-planners:v1";
+
+function readLocalWinterPlanners(): WinterPlannerStore {
+  try {
+    if (typeof window === "undefined") return {};
+    const raw = JSON.parse(localStorage.getItem(LOCAL_WINTER_PLANNERS_KEY) || "{}");
+    if (!raw || typeof raw !== "object") return {};
+    const cleaned: WinterPlannerStore = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const item = sanitizeWinterPlannerData(v);
+      if (item) cleaned[k] = item;
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadWinterPlanners(start: string, end: string, studentIds: string[]): Promise<WinterPlannerStore> {
+  if (!studentIds.length || !start || !end) return {};
+  const idSet = new Set(studentIds);
+  const all = readLocalWinterPlanners();
+  const filtered: WinterPlannerStore = {};
+  for (const [key, value] of Object.entries(all)) {
+    const sep = key.lastIndexOf(":");
+    if (sep <= 0) continue;
+    const studentId = key.slice(0, sep);
+    const date = key.slice(sep + 1);
+    if (idSet.has(studentId) && date >= start && date <= end) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+}
+
+export async function saveWinterPlanner(
+  studentId: string,
+  recordDate: string,
+  data: WinterPlannerData
+): Promise<WinterPlannerData> {
+  const sanitized = sanitizeWinterPlannerData(data);
+  if (!sanitized) throw new Error("윈터스쿨 플래너 데이터가 올바르지 않습니다.");
+  const all = readLocalWinterPlanners();
+  all[winterPlannerKey(studentId, recordDate)] = sanitized;
+  try {
+    if (typeof window !== "undefined") {
+      localStorage.setItem(LOCAL_WINTER_PLANNERS_KEY, JSON.stringify(all));
+    }
+  } catch { /* ignore */ }
+  return sanitized;
 }

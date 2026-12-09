@@ -48,6 +48,8 @@ export async function addHandoff(record: import("../types/handoff").HandoffRecor
 export async function deleteHandoff(id: string) { return (await storage()).deleteHandoff(id); }
 export async function loadDefaultImportExamTitle(): Promise<string> { return (await storage()).loadDefaultImportExamTitle(); }
 export async function saveDefaultImportExamTitle(title: string): Promise<string> { return (await storage()).saveDefaultImportExamTitle(title); }
+export async function loadWinterPlanners(start: string, end: string, studentIds: string[]): Promise<import("../app/report/new/winter-planner").WinterPlannerStore> { return (await storage()).loadWinterPlanners(start, end, studentIds); }
+export async function saveWinterPlanner(studentId: string, recordDate: string, data: import("../app/report/new/winter-planner").WinterPlannerData): Promise<import("../app/report/new/winter-planner").WinterPlannerData> { return (await storage()).saveWinterPlanner(studentId, recordDate, data); }
 
 function rosterChanged() {
   if (typeof window === "undefined") return;

@@ -32,16 +32,26 @@ import {
  AlignCenter,
  AlignRight,
  Send,
+ Snowflake,
 } from 'lucide-react';
 import StudentSidebar from '../../../components/layout/Sidebar';
 import LandingMenu from '../../../components/LandingMenu';
 import {useAuth} from '../../../components/AuthProvider';
-import {isSameTabBroadcast,loadStudentDaily,loadWrongAnswerRange,loadProgress,saveWrongAnswer,saveProgress,saveProgressBatch} from '../../../lib/report-storage';
+import {isSameTabBroadcast,loadStudentDaily,loadWrongAnswerRange,loadProgress,saveWrongAnswer,saveProgress,saveProgressBatch,loadWinterPlanners,saveWinterPlanner} from '../../../lib/report-storage';
 import {sendAiCopilotMessage} from '../../../lib/ai-copilot';
 import {reportMonths} from '../../../lib/wrong-answer-report';
 import type {ReportStudent} from '../../../types/report';
 import {syncUnitStatesFromPage,type ProgressBook,type ProgressEntry} from '../../../types/progress';
 import ReportSheets,{type Preview,type HeaderPatch} from './ReportSheets';
+import {
+ computeWinterStudyStats,
+ createEmptyWinterPlanner,
+ formatStudyDurationKor,
+ sanitizeWinterPlannerData,
+ winterPlannerKey,
+ type WinterPlannerData,
+ type WinterPlannerStore,
+} from './winter-planner';
 import {
  periodStart,
  isTemplate,
@@ -64,7 +74,7 @@ const ALL_KINDS: Kind[] = ['attendance', 'homework', 'wrong', 'grades', 'progres
 
 const studioThemes:{key:Theme;label:string;Icon:typeof ClipboardCheck;badge?:string}[] = [
  {key:'saebom',label:'기본형',Icon:Sparkles,badge:'기본'},
- {key:'miricheck',label:'하늘색 체크리스트',Icon:ClipboardCheck},
+ {key:'winterschool',label:'윈터스쿨 양식',Icon:Snowflake},
  {key:'mirireport',label:'노란색 인포그래픽',Icon:LayoutList},
  {key:'mirigraph',label:'파스텔 성취도',Icon:BarChart3},
 ];
@@ -192,18 +202,29 @@ export default function NewReportPage(){
  const [showCustomizer, setShowCustomizer] = useState(false);
 
  const defaultBadgeText =
-  cycle === 'day' ? 'DAILY REPORT' : cycle === 'week' ? 'WEEKLY REPORT' : 'MONTHLY REPORT';
+  theme === 'winterschool'
+   ? cycle === 'day' ? 'WINTER SCHOOL · DAILY' : cycle === 'week' ? 'WINTER SCHOOL · WEEKLY' : 'WINTER SCHOOL · MONTHLY'
+   : cycle === 'day' ? 'DAILY REPORT' : cycle === 'week' ? 'WEEKLY REPORT' : 'MONTHLY REPORT';
  const periodKorText = cycle === 'week' ? '주간' : cycle === 'month' ? '월간' : '일일';
- const defaultSubTitleText = academyName.trim()
-  ? `${academyName.trim()} · ${periodKorText} 리포트`
-  : `${periodKorText} 리포트`;
+ const defaultSubTitleText =
+  theme === 'winterschool'
+   ? academyName.trim() ? `${academyName.trim()} · 자습 스터디 플래너` : '자습 스터디 플래너'
+   : academyName.trim()
+     ? `${academyName.trim()} · ${periodKorText} 리포트`
+     : `${periodKorText} 리포트`;
  const titlePrefixText = academyName.trim() ? `${academyName.trim()} ` : '';
  const defaultTitleText =
-  cycle === 'day'
-   ? `${titlePrefixText}일일 수업 결과 리포트`
-   : cycle === 'week'
-     ? `${titlePrefixText}주간 학습 성취 리포트`
-     : `${titlePrefixText}월간 종합 평가 리포트`;
+  theme === 'winterschool'
+   ? cycle === 'day'
+     ? `${titlePrefixText}윈터스쿨 일일 자습 플래너`
+     : cycle === 'week'
+       ? `${titlePrefixText}윈터스쿨 주간 자습 리포트`
+       : `${titlePrefixText}윈터스쿨 월간 자습 리포트`
+   : cycle === 'day'
+     ? `${titlePrefixText}일일 수업 결과 리포트`
+     : cycle === 'week'
+       ? `${titlePrefixText}주간 학습 성취 리포트`
+       : `${titlePrefixText}월간 종합 평가 리포트`;
 
  const handleEditHeader = useCallback((patch: HeaderPatch) => {
   if (patch.customTitle !== undefined) setCustomTitle(patch.customTitle);
@@ -230,6 +251,7 @@ export default function NewReportPage(){
  // 미리보기 확대/축소 & 전체화면 크게 보기 모달 상태
  const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
  const [largeModalOpen, setLargeModalOpen] = useState(false);
+ const [largeModalZoom, setLargeModalZoom] = useState<number>(1.0);
  const logoInputRef = useRef<HTMLInputElement>(null);
 
  // 카카오톡 자동 발송 모달 및 설정 상태
@@ -275,12 +297,91 @@ export default function NewReportPage(){
  }, [kakaoAliasStorageKey]);
 
  const defaultPrefKey = `cosmath-academy-report-default:v1:${workspace?.id || 'local'}`;
+ const winterPlannerStorageKey = `cosmath-winter-planner:v1:${workspace?.id || 'local'}`;
+ const [winterStore, setWinterStore] = useState<WinterPlannerStore>({});
+ const winterStoreRef = useRef<WinterPlannerStore>({});
+ useEffect(() => {
+  winterStoreRef.current = winterStore;
+ }, [winterStore]);
+ const [winterSyncState, setWinterSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+ const winterSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+ useEffect(() => {
+  try {
+   const raw = JSON.parse(localStorage.getItem(winterPlannerStorageKey) || '{}');
+   if (raw && typeof raw === 'object') {
+    const cleaned: WinterPlannerStore = {};
+    for (const [k, v] of Object.entries(raw)) {
+     const item = sanitizeWinterPlannerData(v);
+     if (item) cleaned[k] = item;
+    }
+    setWinterStore(cleaned);
+   }
+  } catch {
+   // ignore storage read error
+  }
+ }, [winterPlannerStorageKey]);
+
+ useEffect(() => {
+  const timers = winterSaveTimers.current;
+  return () => {
+   for (const t of Object.values(timers)) clearTimeout(t);
+  };
+ }, []);
+
+ const scheduleWinterDbSave = useCallback((studentId: string, date: string, next: WinterPlannerData) => {
+  const key = winterPlannerKey(studentId, date);
+  if (winterSaveTimers.current[key]) clearTimeout(winterSaveTimers.current[key]);
+  setWinterSyncState('saving');
+  winterSaveTimers.current[key] = setTimeout(async () => {
+   delete winterSaveTimers.current[key];
+   try {
+    await saveWinterPlanner(studentId, date, next);
+    setWinterSyncState('saved');
+   } catch (err) {
+    setWinterSyncState('error');
+    setMessage(err instanceof Error ? err.message : '윈터스쿨 기록을 Supabase에 저장하지 못했습니다.');
+   }
+  }, 400);
+ }, []);
+
+ const handleEditWinterPlanner = useCallback((studentId: string, date: string, next: WinterPlannerData) => {
+  const key = winterPlannerKey(studentId, date);
+  winterStoreRef.current = { ...winterStoreRef.current, [key]: next };
+  setWinterStore(prev => {
+   const updated: WinterPlannerStore = { ...prev, [key]: next };
+   try {
+    localStorage.setItem(winterPlannerStorageKey, JSON.stringify(updated));
+   } catch {
+    // ignore storage write error
+   }
+   return updated;
+  });
+  scheduleWinterDbSave(studentId, date, next);
+ }, [winterPlannerStorageKey, scheduleWinterDbSave]);
+
+ const handleEditWinterFeedback = useCallback((studentId: string, date: string, feedback: string) => {
+  const key = winterPlannerKey(studentId, date);
+  const base = winterStoreRef.current[key] ?? createEmptyWinterPlanner();
+  const nextData: WinterPlannerData = { ...base, feedback };
+  winterStoreRef.current = { ...winterStoreRef.current, [key]: nextData };
+  setWinterStore(prev => {
+   const updated: WinterPlannerStore = { ...prev, [key]: { ...(prev[key] ?? createEmptyWinterPlanner()), feedback } };
+   try {
+    localStorage.setItem(winterPlannerStorageKey, JSON.stringify(updated));
+   } catch {
+    // ignore storage write error
+   }
+   return updated;
+  });
+  scheduleWinterDbSave(studentId, date, nextData);
+ }, [winterPlannerStorageKey, scheduleWinterDbSave]);
 
  useEffect(() => {
   try {
    const savedPref = JSON.parse(localStorage.getItem(defaultPrefKey) || 'null');
    if (savedPref && typeof savedPref === 'object') {
-    if (savedPref.theme) setTheme(savedPref.theme);
+    if (savedPref.theme) setTheme(savedPref.theme === 'miricheck' ? 'saebom' : savedPref.theme);
     if (savedPref.cycle) setCycle(savedPref.cycle);
     if (savedPref.orientation) setOrientation(savedPref.orientation);
     if (Array.isArray(savedPref.enabledKinds) && savedPref.enabledKinds.length > 0) {
@@ -529,6 +630,13 @@ export default function NewReportPage(){
    .filter(id => students.some(s => s.id === id));
   if (targetIds.length === 0) return;
 
+  if (theme === 'winterschool') {
+   targetIds.forEach(id => handleEditWinterFeedback(id, date, memo));
+   setBulkFeedbackText(memo);
+   setMessage(`선택한 ${targetIds.length}명의 윈터스쿨 보고서에 피드백 코멘트를 일괄 적용했습니다. (기존 수업 DB에는 반영되지 않습니다)`);
+   return;
+  }
+
   targetIds.forEach(id => {
    persistStudentFeedback(id, memo);
    dirtyWrongRef.current.add(`${id}:${date}`);
@@ -585,7 +693,7 @@ export default function NewReportPage(){
   });
   setBulkFeedbackText(memo);
   setMessage(`선택한 ${targetIds.length}명의 학생 보고서에 피드백 코멘트를 일괄 적용했습니다.`);
- }, [bulkFeedbackTargets, students, persistStudentFeedback]);
+ }, [bulkFeedbackTargets, students, persistStudentFeedback, theme, handleEditWinterFeedback]);
 
  const openAiFeedbackModal = useCallback((customTargetIds?: string[]) => {
   if (customTargetIds && customTargetIds.length > 0) {
@@ -645,7 +753,36 @@ export default function NewReportPage(){
    const useWrong = enabledKinds.includes('wrong');
    const useProg = enabledKinds.includes('progress');
 
-   const studentsContext = (targetReports.length > 0 ? targetReports : students.filter(s => targetIds.includes(s.id)).map(s => ({
+   const studentsContext = theme === 'winterschool'
+    ? students.filter(s => targetIds.includes(s.id)).map(s => {
+     const wp = winterStore[winterPlannerKey(s.id, end)] ?? createEmptyWinterPlanner();
+     const st = computeWinterStudyStats(wp);
+     const subjectSummary = st.bySubject.map(b => `${b.subject.label} ${formatStudyDurationKor(b.minutes)}`).join(', ');
+     const taskSummary = st.taskTotal > 0 ? `계획 ${st.taskTotal}건 중 완료 ${st.taskDone}건 (${st.taskRate ?? 0}%)` : '';
+     const studentSpecificKw = (effectiveStudentKeywords[s.id] || '').trim();
+     return {
+      id: s.id,
+      name: s.name,
+      grade: s.grade,
+      group: s.group,
+      attRate: null,
+      todayAtt: wp.attendance || '',
+      hwRate: st.taskRate,
+      todayHw: null,
+      avgScore: null,
+      latestExam: wp.testScore.trim(),
+      wrongSummary: `집중도 ${wp.focusLevel} · ${wp.phoneSubmitted ? '휴대폰 제출' : '휴대폰 미제출'}`,
+      progressSummary: [
+       `순공시간 ${formatStudyDurationKor(st.totalMinutes)}`,
+       subjectSummary,
+       taskSummary,
+       wp.goalText.trim() ? `목표: ${wp.goalText.trim()}` : '',
+      ].filter(Boolean).join(' · '),
+      nextHomework: wp.tomorrowGoal.trim(),
+      mustInclude: studentSpecificKw || undefined,
+     };
+    })
+    : (targetReports.length > 0 ? targetReports : students.filter(s => targetIds.includes(s.id)).map(s => ({
     ...s,
     start,
     end,
@@ -757,7 +894,11 @@ export default function NewReportPage(){
      pool.find(r => item.studentName && (item.studentName.includes(r.name) || r.name.includes(item.studentName))) ||
      pool[idx];
     if (matchedStudent && !appliedIds.has(matchedStudent.id)) {
-     handleEditFeedback(matchedStudent.id, end, item.feedback.trim());
+     if (theme === 'winterschool') {
+      handleEditWinterFeedback(matchedStudent.id, end, item.feedback.trim());
+     } else {
+      handleEditFeedback(matchedStudent.id, end, item.feedback.trim());
+     }
      appliedIds.add(matchedStudent.id);
      appliedCount++;
     }
@@ -793,6 +934,9 @@ export default function NewReportPage(){
   periodKorText,
   end,
   handleEditFeedback,
+  theme,
+  winterStore,
+  handleEditWinterFeedback,
  ]);
 
  const progressSaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -1071,7 +1215,11 @@ export default function NewReportPage(){
      pool.find(r => item.studentName && (item.studentName.includes(r.name) || r.name.includes(item.studentName))) ||
      pool[idx];
     if (matched && !appliedIds.has(matched.id)) {
-     handleEditFeedback(matched.id, end, item.feedback.trim());
+     if (theme === 'winterschool') {
+      handleEditWinterFeedback(matched.id, end, item.feedback.trim());
+     } else {
+      handleEditFeedback(matched.id, end, item.feedback.trim());
+     }
      appliedIds.add(matched.id);
      count++;
     }
@@ -1082,7 +1230,7 @@ export default function NewReportPage(){
   };
   window.addEventListener('cosmath-ai-report-feedbacks', onAiReportFeedbacks);
   return () => window.removeEventListener('cosmath-ai-report-feedbacks', onAiReportFeedbacks);
- }, [reports, students, end, handleEditFeedback]);
+ }, [reports, students, end, handleEditFeedback, theme, handleEditWinterFeedback]);
 
  useEffect(() => {
   const handleExternalRecordsChanged = () => {
@@ -1250,6 +1398,34 @@ export default function NewReportPage(){
   }
   void load();return()=>{cancelled=true;};
  },[students,start,end,revision,feedbackStorageKey]);
+
+ useEffect(() => {
+  if (theme !== 'winterschool' || !students.length || !start || !end || start > end) return;
+  let cancelled = false;
+  const studentIds = students.map(s => s.id);
+  loadWinterPlanners(start, end, studentIds)
+   .then(remote => {
+    if (cancelled) return;
+    if (Object.keys(remote).length === 0) return;
+    setWinterStore(prev => {
+     const merged: WinterPlannerStore = { ...prev, ...remote };
+     try {
+      localStorage.setItem(winterPlannerStorageKey, JSON.stringify(merged));
+     } catch {
+      // ignore
+     }
+     return merged;
+    });
+   })
+   .catch(err => {
+    if (cancelled) return;
+    setWinterSyncState('error');
+    setMessage(err instanceof Error ? err.message : '윈터스쿨 기록을 불러오지 못했습니다.');
+   });
+  return () => {
+   cancelled = true;
+  };
+ }, [theme, students, start, end, revision, winterPlannerStorageKey]);
 
  const valid=dayjs(start).isValid()&&dayjs(end).isValid()&&start<=end&&reportMonths(start,end).length>0&&reportMonths(start,end).length<=12;
  const current=reports.filter(r=>students.some(s=>s.id===r.id)&&r.start===start&&r.end===end);
@@ -1675,25 +1851,27 @@ export default function NewReportPage(){
 
      {students.length > 1 && (
       <>
-       <button
-        type="button"
-        onClick={() => setShowBulkProgressBar(v => !v)}
-        style={{
-         display:'inline-flex',
-         alignItems:'center',
-         gap:6,
-         padding:'7px 12px',
-         borderRadius:8,
-         border:showBulkProgressBar?'1px solid #191f28':'1px solid #e5e8eb',
-         background:showBulkProgressBar?'#191f28':'#ffffff',
-         color:showBulkProgressBar?'#ffffff':'#333d4b',
-         fontSize:12,
-         fontWeight:600,
-         cursor:'pointer',
-        }}
-       >
-        <BookOpen size={13}/> 일괄 진도·과제 ({bulkFeedbackTargets.length || students.length})
-       </button>
+       {theme !== 'winterschool' && (
+        <button
+         type="button"
+         onClick={() => setShowBulkProgressBar(v => !v)}
+         style={{
+          display:'inline-flex',
+          alignItems:'center',
+          gap:6,
+          padding:'7px 12px',
+          borderRadius:8,
+          border:showBulkProgressBar?'1px solid #191f28':'1px solid #e5e8eb',
+          background:showBulkProgressBar?'#191f28':'#ffffff',
+          color:showBulkProgressBar?'#ffffff':'#333d4b',
+          fontSize:12,
+          fontWeight:600,
+          cursor:'pointer',
+         }}
+        >
+         <BookOpen size={13}/> 일괄 진도·과제 ({bulkFeedbackTargets.length || students.length})
+        </button>
+       )}
        <button
         type="button"
         onClick={() => setShowBulkFeedbackBar(v => !v)}
@@ -1753,26 +1931,28 @@ export default function NewReportPage(){
      </div>
 
      <button disabled={!ready||exporting} onClick={()=>window.print()} style={{padding:'7px 11px'}}>PDF</button>
-     <button
-      type="button"
-      disabled={!ready || exporting || savingRecords}
-      onClick={() => void handleSaveStudentRecords()}
-      style={{
-       display:'inline-flex',
-       alignItems:'center',
-       gap:6,
-       padding:'7px 13px',
-       borderRadius:8,
-       border:'1px solid #3182f6',
-       background:'#3182f6',
-       color:'#ffffff',
-       fontSize:12,
-       fontWeight:700,
-       cursor:ready && !exporting && !savingRecords ? 'pointer' : 'default',
-      }}
-     >
-      <Save size={14}/> {savingRecords ? '저장 중…' : `기록 저장${dirtyRecordCount > 0 ? ` (${dirtyRecordCount})` : ''}`}
-     </button>
+     {theme !== 'winterschool' && (
+      <button
+       type="button"
+       disabled={!ready || exporting || savingRecords}
+       onClick={() => void handleSaveStudentRecords()}
+       style={{
+        display:'inline-flex',
+        alignItems:'center',
+        gap:6,
+        padding:'7px 13px',
+        borderRadius:8,
+        border:'1px solid #3182f6',
+        background:'#3182f6',
+        color:'#ffffff',
+        fontSize:12,
+        fontWeight:700,
+        cursor:ready && !exporting && !savingRecords ? 'pointer' : 'default',
+       }}
+      >
+       <Save size={14}/> {savingRecords ? '저장 중…' : `기록 저장${dirtyRecordCount > 0 ? ` (${dirtyRecordCount})` : ''}`}
+      </button>
+     )}
      <button className={styles.batchDownload} disabled={!ready||exporting} onClick={()=>void exportAll()}>
       <Download size={14}/>{exporting?'생성 중…':`이미지 저장${students.length?` (${students.length})`:''}`}
      </button>
@@ -1822,7 +2002,7 @@ export default function NewReportPage(){
         <span className={styles.presetLabel}>템플릿 스타일</span>
         <div className={styles.segmented} role="group" aria-label="템플릿 분위기 선택">
          {studioThemes.map(({key,label,Icon,badge})=>(
-          <button key={key} type="button" disabled={exporting} aria-pressed={theme===key} onClick={()=>setTheme(key)} className={styles.themeTabBtn}>
+          <button key={key} type="button" disabled={exporting} aria-pressed={theme===key} onClick={()=>{setTheme(key);if(key==='winterschool'){setTitlePosition('center');}}} className={styles.themeTabBtn}>
            <Icon size={14}/>
            {label}
            {badge&&<span style={{fontSize:9.5,fontWeight:800,padding:'1px 5px',borderRadius:999,background:'#dcfce7',color:'#15803d'}}>{badge}</span>}
@@ -1833,55 +2013,67 @@ export default function NewReportPage(){
 
        <div className={styles.presetDivider} aria-hidden="true"/>
 
-       <div className={styles.presetGroup}>
-        <span className={styles.presetLabel}>포함 요소</span>
-        <div className={styles.kindPills} role="group" aria-label="보고서 포함 요소 선택">
-         {ALL_KINDS.map(k => {
-          const on = enabledKinds.includes(k);
-          return (
-           <button
-            key={k}
-            type="button"
-            disabled={exporting}
-            aria-pressed={on}
-            onClick={() => toggleKind(k)}
-            className={styles.kindPill}
-           >
-            {on ? '✓ ' : '+ '}{kindLabels[k]}
-           </button>
-          );
-         })}
-         <button
-          type="button"
-          disabled={exporting}
-          aria-pressed={showNextHomework}
-          onClick={() => setShowNextHomework(v => !v)}
-          className={styles.kindPill}
-         >
-          {showNextHomework ? '✓ ' : '+ '}다음과제
-         </button>
-         {cycle === 'month' && (
+       {theme === 'winterschool' ? (
+        <span style={{fontSize:11.5,fontWeight:700,color:winterSyncState==='error'?'#b91c1c':'#355a78',background:winterSyncState==='error'?'#fef2f2':'#edf5fb',border:`1px solid ${winterSyncState==='error'?'#fecaca':'#c5dced'}`,borderRadius:8,padding:'5px 10px'}}>
+         {winterSyncState === 'saving'
+          ? '❄️ 윈터스쿨 전용 DB 저장 중…'
+          : winterSyncState === 'saved'
+            ? '❄️ 윈터스쿨 전용 Supabase 자동 저장 완료 (기존 수업 DB와 분리)'
+            : winterSyncState === 'error'
+              ? '⚠️ 윈터스쿨 DB 저장 오류 (마이그레이션 SQL 확인 필요)'
+              : '❄️ 윈터스쿨 전용 Supabase 연동 · 기존 수업 DB와 분리되어 자동 저장됩니다.'}
+        </span>
+       ) : (
+        <div className={styles.presetGroup}>
+         <span className={styles.presetLabel}>포함 요소</span>
+         <div className={styles.kindPills} role="group" aria-label="보고서 포함 요소 선택">
+          {ALL_KINDS.map(k => {
+           const on = enabledKinds.includes(k);
+           return (
+            <button
+             key={k}
+             type="button"
+             disabled={exporting}
+             aria-pressed={on}
+             onClick={() => toggleKind(k)}
+             className={styles.kindPill}
+            >
+             {on ? '✓ ' : '+ '}{kindLabels[k]}
+            </button>
+           );
+          })}
           <button
            type="button"
            disabled={exporting}
-           aria-pressed={showMonthlyCompetency}
-           onClick={() => setShowMonthlyCompetency(v => !v)}
+           aria-pressed={showNextHomework}
+           onClick={() => setShowNextHomework(v => !v)}
            className={styles.kindPill}
           >
-           {showMonthlyCompetency ? '✓ ' : '+ '}5대역량진단
+           {showNextHomework ? '✓ ' : '+ '}다음과제
           </button>
-         )}
-         <button
-          type="button"
-          disabled={exporting}
-          aria-pressed={hideEmpty}
-          onClick={() => setHideEmpty(v => !v)}
-          className={styles.kindPill}
-         >
-          {hideEmpty ? '✓ ' : ''}빈 항목 자동숨김
-         </button>
+          {cycle === 'month' && (
+           <button
+            type="button"
+            disabled={exporting}
+            aria-pressed={showMonthlyCompetency}
+            onClick={() => setShowMonthlyCompetency(v => !v)}
+            className={styles.kindPill}
+           >
+            {showMonthlyCompetency ? '✓ ' : '+ '}5대역량진단
+           </button>
+          )}
+          <button
+           type="button"
+           disabled={exporting}
+           aria-pressed={hideEmpty}
+           onClick={() => setHideEmpty(v => !v)}
+           className={styles.kindPill}
+          >
+           {hideEmpty ? '✓ ' : ''}빈 항목 자동숨김
+          </button>
+         </div>
         </div>
-       </div>
+       )}
       </div>
 
       <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
@@ -2108,7 +2300,7 @@ export default function NewReportPage(){
          <div style={{display:'flex',alignItems:'center',gap:4}}>
           <input
            type="color"
-           value={accentColor || (theme === 'saebom' ? '#2563eb' : '#2b6cb0')}
+           value={accentColor || (theme === 'winterschool' ? '#1e3a8a' : theme === 'saebom' ? '#2563eb' : '#2b6cb0')}
            onChange={e => setAccentColor(e.target.value)}
            style={{width:34,height:32,padding:2,cursor:'pointer'}}
           />
@@ -2158,7 +2350,7 @@ export default function NewReportPage(){
    {message&&<p role="status" className={styles.message}>{message}</p>}
 
    {/* 다중 학생 선택 시 오늘 수업 진도 및 다음 과제 일괄 작성 · 적용 바 */}
-   {students.length > 1 && showBulkProgressBar && (
+   {theme !== 'winterschool' && students.length > 1 && showBulkProgressBar && (
     <section
      aria-label="선택 학생 진도·과제 일괄 작성"
      style={{
@@ -2501,6 +2693,8 @@ export default function NewReportPage(){
         bulkTargetCount={bulkFeedbackTargets.length || students.length}
         onEditHeader={handleEditHeader}
         onEditProgress={handleEditProgress}
+        winterStore={winterStore}
+        onEditWinterPlanner={handleEditWinterPlanner}
        />
       </div>
      ))
@@ -3033,6 +3227,32 @@ export default function NewReportPage(){
       </div>
 
       <div style={{display:'flex',alignItems:'center',gap:10}}>
+       <div style={{display:'inline-flex',alignItems:'center',gap:2,background:'#1e293b',border:'1px solid #334155',padding:'2px 4px',borderRadius:8}}>
+        <button
+         type="button"
+         title="축소"
+         onClick={() => setLargeModalZoom(z => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+         style={{padding:'4px 7px',border:0,background:'transparent',color:'#e2e8f0',cursor:'pointer',display:'inline-flex',alignItems:'center'}}
+        >
+         <ZoomOut size={14}/>
+        </button>
+        <button
+         type="button"
+         title="100% 기본 크기로 초기화"
+         onClick={() => setLargeModalZoom(1.0)}
+         style={{padding:'4px 8px',border:0,borderRadius:6,background:'#0f172a',color:'#ffffff',fontSize:12,fontWeight:700,cursor:'pointer'}}
+        >
+         {Math.round(largeModalZoom * 100)}%
+        </button>
+        <button
+         type="button"
+         title="확대"
+         onClick={() => setLargeModalZoom(z => Math.min(1.6, Number((z + 0.15).toFixed(2))))}
+         style={{padding:'4px 7px',border:0,background:'transparent',color:'#e2e8f0',cursor:'pointer',display:'inline-flex',alignItems:'center'}}
+        >
+         <ZoomIn size={14}/>
+        </button>
+       </div>
        <button
         type="button"
         onClick={() => window.print()}
@@ -3058,14 +3278,14 @@ export default function NewReportPage(){
       style={{
        flex:1,
        overflow:'auto',
-       padding:'32px 24px 60px',
+       padding:'28px 24px 60px',
        display:'flex',
        justifyContent:'center',
        alignItems:'flex-start',
       }}
      >
-      <div style={{ '--preview-scale': 1.15, width: pageWidth * 1.15 } as CSSProperties}>
-       <div style={{ zoom: 1.15 } as CSSProperties}>
+      <div style={{ '--preview-scale': largeModalZoom, width: pageWidth * largeModalZoom, margin: '0 auto', flexShrink: 0 } as CSSProperties}>
+       <div style={{ zoom: largeModalZoom } as CSSProperties}>
         <ReportSheets
          preview={activeReport}
          template={template}
@@ -3074,6 +3294,8 @@ export default function NewReportPage(){
          bulkTargetCount={bulkFeedbackTargets.length || students.length}
          onEditHeader={handleEditHeader}
          onEditProgress={handleEditProgress}
+         winterStore={winterStore}
+         onEditWinterPlanner={handleEditWinterPlanner}
         />
        </div>
       </div>

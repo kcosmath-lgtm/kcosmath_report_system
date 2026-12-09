@@ -90,9 +90,33 @@ export default function StudioExamAnalysisPanel({
       `2/3 커스텀 라이브러리(${libraryDocs.length}권 · ${allLibraryProblems.length}문항)와 유사도 대조 중...`
     );
 
-    const payloadProblems = extractedProblems.map(p => ({
-      ...p,
-      candidates: findLibraryCandidates(p, allLibraryProblems, gradeNum, subject, 3),
+    const localCandidatesByIndex = extractedProblems.map(p =>
+      findLibraryCandidates(p, allLibraryProblems, gradeNum, subject, 3)
+    );
+
+    // Strip base64 figure images before POSTing to /api/ai/analyze-exam (text-only fast inference)
+    const payloadProblems = extractedProblems.map((p, idx) => ({
+      id: p.id,
+      number: p.number,
+      points: p.points,
+      question: p.question,
+      boxContent: p.boxContent,
+      choices: p.choices,
+      hasFigure: Boolean(p.figure || p.hasFigure),
+      sourcePage: p.sourcePage,
+      candidates: localCandidatesByIndex[idx].map(c => ({
+        problemId: c.problemId,
+        documentId: c.documentId,
+        documentTitle: c.documentTitle,
+        category: c.category,
+        problemNumber: c.problemNumber,
+        sourcePage: c.sourcePage,
+        unit: c.unit,
+        question: c.question,
+        boxContent: c.boxContent,
+        conceptSummary: c.conceptSummary,
+        preScore: c.preScore,
+      })),
     }));
 
     setStepLabel("3/3 AI 정밀 시험지 분석 및 인포그래픽 리포트 생성 중...");
@@ -128,6 +152,19 @@ export default function StudioExamAnalysisPanel({
       throw new Error(data?.error || `시험지 분석 요청 실패 (HTTP ${res.status})`);
     }
 
+    // Re-attach local cropped figures & matched library figures for UI display
+    const hydratedProblems: AnalyzedExamProblem[] = (data.problems as AnalyzedExamProblem[]).map((ap, idx) => {
+      const localProb = extractedProblems[idx];
+      const matchedLocalCand = ap.matchedProblemId
+        ? localCandidatesByIndex[idx]?.find(c => c.problemId === ap.matchedProblemId)
+        : undefined;
+      return {
+        ...ap,
+        figure: ap.figure || localProb?.figure,
+        matchedProblemFigure: ap.matchedProblemFigure || matchedLocalCand?.figure,
+      };
+    });
+
     const report = aggregateExamAnalysisReport({
       title: title.trim() || fallbackTitle,
       schoolName: schoolName.trim(),
@@ -139,7 +176,7 @@ export default function StudioExamAnalysisPanel({
       academyName,
       modelUsed: data.modelUsed || "gemini",
       libraryDocs,
-      problems: data.problems,
+      problems: hydratedProblems,
       aiDna: data.dna || null,
       aiNarrative: data.narrative || null,
       previousAnalyses: savedAnalyses,
@@ -195,46 +232,64 @@ export default function StudioExamAnalysisPanel({
 
         setStepLabel(`1/3 ${file.name} 페이지 이미지 변환 중...`);
         const pages = await readSource(file);
-        for (let i = 0; i < pages.length; i++) {
-          const page = pages[i];
-          setStepLabel(`1/3 시험지 OCR 인식 중 (${i + 1}/${pages.length}쪽: ${page.name})...`);
-          const base64 = page.image.includes(",") ? page.image.split(",")[1] : page.image;
-          const res = await fetch("/api/typing/extract", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify({ image: base64, mimeType: "image/jpeg" }),
-          });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            throw new Error(data?.error || `${page.name} OCR 처리 실패 (HTTP ${res.status})`);
-          }
-          if (Array.isArray(data?.problems)) {
-            const normalized = normalizeProblems(data.problems, i + 1);
-            for (const p of normalized) {
-              let figure: string | undefined;
-              if (p.figureBox) {
-                try {
-                  figure = await cropFigure(page.image, paddedFigureBox(p.figureBox));
-                } catch {
-                  // ignore crop failure
+        const pageResults: ExamProblemInput[][] = Array.from({ length: pages.length }, () => []);
+        let completedPages = 0;
+        const OCR_CONCURRENCY = 3;
+
+        for (let batchStart = 0; batchStart < pages.length; batchStart += OCR_CONCURRENCY) {
+          const batch = pages.slice(batchStart, batchStart + OCR_CONCURRENCY);
+          setStepLabel(
+            `1/3 시험지 병렬 OCR 인식 중 (${completedPages + 1}~${Math.min(pages.length, batchStart + batch.length)}/${pages.length}쪽)...`
+          );
+          await Promise.all(
+            batch.map(async (page, offset) => {
+              const pageIdx = batchStart + offset;
+              const base64 = page.image.includes(",") ? page.image.split(",")[1] : page.image;
+              const res = await fetch("/api/typing/extract", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({ image: base64, mimeType: "image/jpeg" }),
+              });
+              const data = await res.json().catch(() => null);
+              if (!res.ok) {
+                throw new Error(data?.error || `${page.name} OCR 처리 실패 (HTTP ${res.status})`);
+              }
+              const items: ExamProblemInput[] = [];
+              if (Array.isArray(data?.problems)) {
+                const normalized = normalizeProblems(data.problems, pageIdx + 1);
+                for (let pIdx = 0; pIdx < normalized.length; pIdx++) {
+                  const p = normalized[pIdx];
+                  let figure: string | undefined;
+                  if (p.figureBox) {
+                    try {
+                      figure = await cropFigure(page.image, paddedFigureBox(p.figureBox));
+                    } catch {
+                      // ignore crop failure
+                    }
+                  }
+                  items.push({
+                    id: `ocr-${pageIdx + 1}-${p.number}-${pIdx + 1}`,
+                    number: p.number,
+                    points: p.points,
+                    question: p.question,
+                    boxContent: p.boxContent,
+                    choices: p.choices,
+                    figure,
+                    hasFigure: Boolean(figure || p.figureBox),
+                    sourcePage: pageIdx + 1,
+                  });
                 }
               }
-              extracted.push({
-                id: `ocr-${i + 1}-${p.number}-${extracted.length + 1}`,
-                number: p.number,
-                points: p.points,
-                question: p.question,
-                boxContent: p.boxContent,
-                choices: p.choices,
-                figure,
-                hasFigure: Boolean(figure || p.figureBox),
-                sourcePage: i + 1,
-              });
-            }
-          }
+              pageResults[pageIdx] = items;
+              completedPages++;
+            })
+          );
+        }
+        for (const items of pageResults) {
+          extracted.push(...items);
         }
       }
 

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { REASONING_AGENT_MODELS } from "../../../../lib/typing-model";
+import { EXAM_ANALYSIS_MODELS } from "../../../../lib/typing-model";
 import {
   buildHeuristicProblemAnalysis,
   difficultyToTier,
@@ -63,19 +63,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "분석할 OCR 문항이 없습니다." }, { status: 400 });
   }
 
-  // Optional quota logging when authenticated (same pattern as /api/ai/agent)
+  const startedAt = Date.now();
+  const TOTAL_BUDGET_MS = 44_000;
+
+  // Non-blocking quota logging when authenticated (never stalls analysis latency)
   const token = req.headers.get("authorization")?.replace(/^Bearer /, "");
-  if (token && process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-    try {
-      const client = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY, {
-        global: { headers: { Authorization: `Bearer ${token}` } },
-        auth: { persistSession: false },
-      });
-      await client.rpc("cosmath_consume_ai_quota", { p_action: "exam_analysis", p_units: 12 });
-    } catch {
-      // Proceed gracefully even if quota RPC is unavailable locally
-    }
-  }
+  const quotaPromise =
+    token && process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      ? (async () => {
+          try {
+            const client = createClient(
+              process.env.NEXT_PUBLIC_SUPABASE_URL!,
+              process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+              {
+                global: { headers: { Authorization: `Bearer ${token}` } },
+                auth: { persistSession: false },
+              }
+            );
+            await client.rpc("cosmath_consume_ai_quota", { p_action: "exam_analysis", p_units: 12 });
+          } catch {
+            // Proceed gracefully even if quota RPC is unavailable locally
+          }
+        })()
+      : Promise.resolve();
 
   const gradeNum = Number((body.grade || "").match(/[123]/)?.[0] || 1);
   const subjectHint = String(body.subject || "공통수학");
@@ -103,110 +113,57 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Build compact multimodal payload for Gemini reasoning model
+  // Text-only compact payload (OCR text + hasFigure flag; no base64 images for fast, reliable JSON inference)
+  const hasCandidates = problemsInput.some(p => Array.isArray(p.candidates) && p.candidates.length > 0);
   const compactProblems = problemsInput.map((p, idx) => ({
     index: idx,
     number: p.number || String(idx + 1),
     points: p.points || "",
-    question: String(p.question || "").slice(0, 900),
-    boxContent: String(p.boxContent || "").slice(0, 500),
-    choices: Array.isArray(p.choices) ? p.choices.slice(0, 5).map(c => String(c).slice(0, 120)) : [],
+    question: String(p.question || "").slice(0, 520),
+    boxContent: String(p.boxContent || "").slice(0, 320),
+    choices: Array.isArray(p.choices) ? p.choices.slice(0, 5).map(c => String(c).slice(0, 90)) : [],
     hasFigure: Boolean(p.figure || p.hasFigure),
-    candidates: Array.isArray(p.candidates)
-      ? p.candidates.slice(0, 3).map(c => ({
-          problemId: c.problemId,
-          documentId: c.documentId,
-          documentTitle: c.documentTitle,
-          category: c.category,
-          problemNumber: c.problemNumber,
-          unit: c.unit,
-          preScore: c.preScore,
-          question: String(c.question || "").slice(0, 380),
-          conceptSummary: c.conceptSummary,
-        }))
-      : [],
+    ...(hasCandidates
+      ? {
+          candidates: Array.isArray(p.candidates)
+            ? p.candidates.slice(0, 3).map(c => ({
+                problemId: c.problemId,
+                documentTitle: c.documentTitle,
+                problemNumber: c.problemNumber,
+                unit: c.unit,
+                preScore: c.preScore,
+                question: String(c.question || "").slice(0, 220),
+              }))
+            : [],
+        }
+      : {}),
   }));
 
-  // Attach up to 4 cropped figure images for multimodal geometric/graph accuracy
-  const figureParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-  let attachedFigures = 0;
-  for (let i = 0; i < problemsInput.length && attachedFigures < 4; i++) {
-    const fig = problemsInput[i].figure;
-    if (typeof fig === "string" && fig.startsWith("data:image/")) {
-      const m = fig.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/);
-      if (m && m[2].length < 450_000) {
-        figureParts.push({ text: `[문항 ${problemsInput[i].number || i + 1}번 첨부 그림]` });
-        figureParts.push({ inlineData: { mimeType: m[1], data: m[2] } });
-        attachedFigures++;
-      }
-    }
-  }
+  const libraryRule = hasCandidates
+    ? `1. 라이브러리 매칭: 반드시 각 문항의 candidates 목록 안에서만 선택(없으면 matchedProblemId=null, transformLevel="none", similarityScore=0). twin(숫자변형 75~100), modified(조건변형 50~79), applied(발상응용 30~59). transformNote는 1문장.`
+    : `1. 라이브러리 자료가 없으므로 모든 문항에 matchedProblemId=null, transformLevel="none", similarityScore=0, transformNote=""로 설정.`;
 
-  const promptText = `당신은 대한민국 초·중·고 수학 내신 시험지 정밀 분석 전문가입니다.
-아래 학교 시험지 OCR 문항 목록과, 학원 커스텀 라이브러리의 후보 유사 문항(candidates)을 정밀 대조하여 분석 결과를 JSON으로만 반환하세요.
+  const promptText = `대한민국 수학 내신 시험지 분석 전문가로서 아래 OCR 문항을 간결하고 정확하게 분석해 JSON만 반환하세요.
 
-[시험 메타]
-- 제목: ${body.title || "학교 수학 시험지"}
-- 학교명: ${body.schoolName || "미지정"}
-- 학년/과목: ${body.grade || "고1"} ${subjectHint}
-- 시행: ${body.examYear || new Date().getFullYear()}년 ${body.examTerm || "정기고사"} (시험시간 ${body.examDurationMinutes || 50}분)
-- 등록된 라이브러리 자료: ${JSON.stringify(body.librarySummary || [])}
+[시험 정보] ${body.title || "수학 시험지"} / ${body.schoolName || "미지정"} / ${body.grade || "고1"} ${subjectHint} / ${body.examYear || new Date().getFullYear()}년 ${body.examTerm || "정기고사"} (${body.examDurationMinutes || 50}분)
 
-[중요 판정 원칙]
-1. 라이브러리 후보 매칭(matchedProblemId / transformLevel / similarityScore):
-   - 반드시 각 문항의 candidates 목록에 있는 자료 중에서만 선택하세요. 목록에 없는 교재명이나 문항을 지어내지 마세요.
-   - candidates가 비어있거나 실제로 같은 단원일 뿐 풀이가 다르면 transformLevel="none", matchedProblemId=null, similarityScore=0으로 두세요.
-   - "twin": 숫자·부호·기호만 바꾼 쌍둥이 변형 (similarityScore 75~100)
-   - "modified": 조건 추가/삭제, 구하는 값 변경, 객관식↔서술형 전환 등 조건·표현 변형 (similarityScore 50~79)
-   - "applied": 핵심 풀이 발상·구조를 응용한 유사 유형 (similarityScore 30~59)
-   - transformNote에는 구체적으로 어떤 조건/숫자/구조가 변형되었는지 1~2문장으로 작성하세요.
-2. 난이도(1~5): 1(기초), 2(하), 3(중), 4(중상·준킬러), 5(상·킬러). 배점, 조건 복합도, 계산·추론 단계를 종합 평가하세요.
-3. 모든 문항(index 0 ~ ${compactProblems.length - 1})을 빠짐없이 반환하세요.
-4. dna는 0~100 정수로 계산량(calculation), 사고력/추론(reasoning), 도형·그래프(visualGeometry), 보기/조건 복합도(conditionComplexity), 시간 압박도(timePressure)를 평가하세요.
-5. narrative는 학부모·원장님이 바로 보고서로 쓸 수 있도록 전문적이고 명확한 한국어로 작성하세요.
+[규칙]
+${libraryRule}
+2. 난이도(1~5): 1기초, 2하, 3중, 4중상, 5상(킬러). 문항 0~${compactProblems.length - 1} 누락 금지.
+3. 문항별 solvingStrategy·trapPoint는 각 1문장 이내로 핵심만 간결하게 작성.
+4. dna는 0~100 정수 5개(calculation, reasoning, visualGeometry, conditionComplexity, timePressure).
+5. narrative는 한국어로 간결·명확하게 작성.
 
-[OCR 문항 및 라이브러리 후보]
+[문항]
 ${JSON.stringify(compactProblems)}
 
-반드시 아래 JSON 스키마만 출력하세요(마크다운 코드블록 금지):
-{
-  "problems": [
-    {
-      "index": 0,
-      "questionType": "객관식" | "단답형" | "서술형",
-      "points": 4.2,
-      "unit": "대단원 또는 중단원명",
-      "subUnit": "세부 핵심 주제",
-      "difficulty": 1,
-      "estimatedMinutes": 2.5,
-      "coreConcept": "핵심 개념 1~2개",
-      "solvingStrategy": "핵심 풀이 전략 1문장",
-      "trapPoint": "자주 나오는 실수/감점 포인트 1문장",
-      "matchedProblemId": null,
-      "similarityScore": 0,
-      "transformLevel": "none",
-      "transformNote": "변형 포인트 요약"
-    }
-  ],
-  "dna": {
-    "calculation": 70,
-    "reasoning": 75,
-    "visualGeometry": 45,
-    "conditionComplexity": 60,
-    "timePressure": 80
-  },
-  "narrative": {
-    "headline": "시험 성격을 한 줄로 요약한 강렬한 헤드라인",
-    "overallReview": "전체 총평 (3~4문장)",
-    "styleProfile": "출제 스타일·교재 연계 특징 요약 (2문장)",
-    "timeStrategy": "시간 안배 및 병목 구간 공략 (2문장)",
-    "grade1Strategy": "1등급/최상위권 대비 전략 (2문장)",
-    "grade23Strategy": "2~3등급/중상위권 대비 전략 (2문장)",
-    "nextExamActionPlan": ["구체적 실행 전략 1", "구체적 실행 전략 2", "구체적 실행 전략 3"]
-  }
-}`;
+출력 JSON 스키마(코드블록 금지):
+{"problems":[{"index":0,"questionType":"객관식"|"단답형"|"서술형","points":4.2,"unit":"단원명","subUnit":"세부주제","difficulty":3,"estimatedMinutes":2.5,"coreConcept":"핵심개념","solvingStrategy":"풀이 전략 1문장","trapPoint":"실수 포인트 1문장","matchedProblemId":null,"similarityScore":0,"transformLevel":"none","transformNote":""}],"dna":{"calculation":70,"reasoning":75,"visualGeometry":45,"conditionComplexity":60,"timePressure":80},"narrative":{"headline":"한 줄 요약","overallReview":"총평 2~3문장","styleProfile":"출제 스타일 1~2문장","timeStrategy":"시간 안배 1~2문장","grade1Strategy":"1등급 전략 1~2문장","grade23Strategy":"2~3등급 전략 1~2문장","nextExamActionPlan":["전략1","전략2","전략3"]}}`;
 
-  const modelsToTry = REASONING_AGENT_MODELS.slice(0, 3);
+  const modelsToTry = EXAM_ANALYSIS_MODELS;
+  const attemptCapsMs = [20_000, 12_000, 9_000, 8_000, 8_000];
+  const dynamicMaxOutputTokens = Math.min(8192, Math.max(2048, compactProblems.length * 360 + 1200));
+
   let aiParsed: {
     problems?: Array<Record<string, unknown>>;
     dna?: Partial<ExamDnaScores>;
@@ -214,19 +171,29 @@ ${JSON.stringify(compactProblems)}
   } | null = null;
   let modelUsed = "heuristic-local";
 
-  for (const model of modelsToTry) {
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const model = modelsToTry[i];
+    const remainingMs = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (remainingMs < 4_500) break;
+    const timeoutMs = Math.min(attemptCapsMs[i] ?? 10_000, remainingMs);
+
     try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.15,
+        maxOutputTokens: dynamicMaxOutputTokens,
+        responseMimeType: "application/json",
+      };
+      if (model.startsWith("gemini-2.5-")) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        signal: AbortSignal.timeout(48_000),
+        signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }, ...figureParts] }],
-          generationConfig: {
-            temperature: 0.15,
-            maxOutputTokens: 16384,
-            responseMimeType: "application/json",
-          },
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig,
         }),
       });
       if (!res.ok) continue;
@@ -248,9 +215,11 @@ ${JSON.stringify(compactProblems)}
         break;
       }
     } catch {
-      // Try next reasoning model
+      // Try next fast Flash model within remaining time budget
     }
   }
+
+  await Promise.race([quotaPromise, new Promise(resolve => setTimeout(resolve, 400))]);
 
   if (!aiParsed) {
     return NextResponse.json({

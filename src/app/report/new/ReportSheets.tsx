@@ -177,20 +177,21 @@ function computeStudentData(p:Preview){
  const wrongSymbol=periodWrongCompleted ? '○' : wrongAnswerStatus(totalWrong,fixedWrong);
 
  // 4. 시험·테스트 성적 집계 (일간/주간/월간 모두 기준일 이전 최근 성적 히스토리 포함)
+ const isValidExam=(e:{score:number;max_score:number})=>Number.isFinite(e.score)&&Number.isFinite(e.max_score)&&e.max_score>0;
  const exactTodayDaily=[...daily].reverse().find(r=>r.record_date===p.end);
- const todayExams=(exactTodayDaily?.exams??[]).map(e=>({
+ const todayExams=(exactTodayDaily?.exams??[]).filter(isValidExam).map(e=>({
   ...e,
   date:exactTodayDaily?.record_date||p.end,
-  rate:e.max_score>0?Math.round((e.score/e.max_score)*100):0,
+  rate:Math.round((e.score/e.max_score)*100),
  }));
  const allDailyUpToEnd=[...p.daily]
   .filter(r=>r.record_date<=p.end)
   .sort((a,b)=>a.record_date.localeCompare(b.record_date));
  const allRecentExams=allDailyUpToEnd.flatMap(r=>
-  r.exams.map(e=>({
+  r.exams.filter(isValidExam).map(e=>({
    ...e,
    date:r.record_date,
-   rate:e.max_score>0?Math.round((e.score/e.max_score)*100):0,
+   rate:Math.round((e.score/e.max_score)*100),
   }))
  );
  const exams=allRecentExams.slice(-16);
@@ -723,7 +724,8 @@ function AdaptiveGradesDisplay({
   return (
    <div className={styles.emptyBox}>
     <GraduationCap size={20}/>
-    <p>{emptyText}</p>
+    <p>미응시</p>
+    <small>{emptyText}</small>
    </div>
   );
  }
@@ -1565,22 +1567,24 @@ function SaebomForestSheet({
     ? s.todayExams.length === 1
       ? `${s.todayExams[0].max_score === 100 ? s.todayExams[0].score : s.todayExams[0].rate}점`
       : s.todayExams.map(e => `${e.max_score === 100 ? e.score : e.rate}점`).join(' · ')
-    : '';
+    : '미응시';
    const todayExamSub = hasTodayExams
     ? s.todayExams.map(e => `${e.name} (${e.score}/${e.max_score})`).join(' · ')
-    : '';
+    : '당일 시험 기록 없음';
    summaryMetrics.push({
     key: 'grades',
     label: '당일 테스트 결과',
     value: todayScoreStr,
     sub: todayExamSub,
+    toneColor: hasTodayExams ? undefined : '#64748b',
    });
   } else {
    summaryMetrics.push({
     key: 'grades',
     label: period === 'week' ? '주간 테스트 평균' : '월간 시험 평균',
-    value: s.avgScore !== null ? `${s.avgScore}점` : '',
-    sub: s.exams.length > 0 ? `총 ${s.exams.length}회 응시 · 최고 ${s.maxScore}점` : '',
+    value: s.avgScore !== null ? `${s.avgScore}점` : '미응시',
+    sub: s.exams.length > 0 ? `총 ${s.exams.length}회 응시 · 최고 ${s.maxScore}점` : '해당 기간 시험 기록 없음',
+    toneColor: s.avgScore !== null ? undefined : '#64748b',
    });
   }
  }
@@ -1945,11 +1949,19 @@ function SaebomForestSheet({
      : period === 'week'
        ? '주간 및 최근 테스트 성취도'
        : '월간 시험 성취도 및 성적 추이';
+   const gradeSecHeadStat =
+    period === 'day' && s.todayExams.length === 0
+     ? s.exams.length > 0
+       ? `당일 미응시 · 최근 응시 ${s.exams.length}회 (평균 ${s.avgScore}점)`
+       : '당일 미응시'
+     : s.exams.length > 0
+       ? `최근 응시 ${s.exams.length}회 · 평균 ${s.avgScore}점`
+       : '미응시';
    return (
     <section key="saebom-grades" className={styles.saebomSection} style={colStyle}>
      <div className={styles.saebomSecHead}>
       <h3><i className={styles.saebomDash}/> {gradeSecTitle}</h3>
-      <span>{s.exams.length > 0 ? `최근 응시 ${s.exams.length}회 · 평균 ${s.avgScore}점` : '성취도 요약'}</span>
+      <span>{gradeSecHeadStat}</span>
      </div>
      <div className={styles.saebomCard}>
       <AdaptiveGradesDisplay
@@ -2467,7 +2479,15 @@ function DayBody({
       <section className={styles.moduleCard} style={{ gridColumn: `span ${gradesSpan}` }}>
        <h3 className={styles.moduleHeader}>
         <Award size={14}/> 당일 및 최근 테스트 성취도
-        {s.avgScore !== null && <span className={styles.headerStatRight}>최근 평균 {s.avgScore}점</span>}
+        <span className={styles.headerStatRight}>
+         {s.todayExams.length === 0
+          ? s.avgScore !== null
+            ? `당일 미응시 · 최근 평균 ${s.avgScore}점`
+            : '당일 미응시'
+          : s.avgScore !== null
+            ? `최근 평균 ${s.avgScore}점`
+            : ''}
+        </span>
        </h3>
        <div className={styles.moduleContent}>
         <AdaptiveGradesDisplay
@@ -2643,7 +2663,9 @@ function WeekBody({p,s,cfg}:{p:Preview;s:StudentData;cfg:LayoutConfig}){
       <section className={styles.moduleCard} style={{ gridColumn: `span ${gradesSpan}` }}>
        <h3 className={styles.moduleHeader}>
         <Award size={14}/> 주간 및 최근 테스트 성취도
-        {s.avgScore !== null && <span className={styles.headerStatRight}>최근 평균 {s.avgScore}점</span>}
+        <span className={styles.headerStatRight}>
+         {s.avgScore !== null ? `최근 평균 ${s.avgScore}점` : '미응시'}
+        </span>
        </h3>
        <div className={styles.moduleContent}>
         <AdaptiveGradesDisplay
@@ -2721,7 +2743,9 @@ function MonthBody({s,cfg,theme}:{p:Preview;s:StudentData;cfg:LayoutConfig;theme
       <section className={styles.moduleCard} style={{ gridColumn: `span ${gradesSpan}` }}>
        <h3 className={styles.moduleHeader}>
         <TrendingUp size={14}/> 월간 시험 성적 추이 분석
-        {s.avgScore!==null&&<span className={styles.headerStatRight}>최근 평균 {s.avgScore}점</span>}
+        <span className={styles.headerStatRight}>
+         {s.avgScore !== null ? `최근 평균 ${s.avgScore}점` : '미응시'}
+        </span>
        </h3>
        <div className={styles.moduleContent}>
         <AdaptiveGradesDisplay
